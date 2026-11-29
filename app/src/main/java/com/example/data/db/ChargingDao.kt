@@ -16,6 +16,9 @@ interface ChargingDao {
     @Query("SELECT * FROM charging_sessions WHERE isCompleted = 0 ORDER BY startTimeMs DESC LIMIT 1")
     fun observeActiveSession(): Flow<ChargingSessionEntity?>
 
+    @Query("SELECT * FROM charging_sessions WHERE isCompleted = 0")
+    suspend fun getIncompleteSessions(): List<ChargingSessionEntity>
+
     @Query("SELECT * FROM charging_sessions WHERE id = :sessionId LIMIT 1")
     fun observeSessionById(sessionId: Long): Flow<ChargingSessionEntity?>
 

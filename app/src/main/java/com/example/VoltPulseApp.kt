@@ -29,6 +29,9 @@ class VoltPulseApp : Application() {
         ChargingMonitorService.ensureNotificationChannels(this)
 
         appScope.launch {
+            if (!ChargingMonitorService.isRunning.value) {
+                chargingRepository.cleanupStaleIncompleteSessions()
+            }
             val settings = settingsRepository.getSnapshot()
             if (settings.autoStartOnCharge) {
                 ChargingWorkScheduler.scheduleChargingSentinel(this@VoltPulseApp)

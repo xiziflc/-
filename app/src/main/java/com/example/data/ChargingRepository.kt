@@ -29,6 +29,30 @@ class ChargingRepository(private val dao: ChargingDao) {
     suspend fun deleteSession(sessionId: Long) =
         dao.deleteSessionById(sessionId)
 
+    suspend fun getIncompleteSessions(): List<ChargingSessionEntity> =
+        dao.getIncompleteSessions()
+
+    /**
+     * Discards trivial zero-delta sessions (e.g. 90% -> 90% brief plug-in or trickle wakeup)
+     * instead of polluting charging history, or marks meaningful sessions as completed.
+     */
+    suspend fun finalizeOrDiscardSession(session: ChargingSessionEntity, endTimeMs: Long) {
+        val isTrivialZeroDelta = session.endLevelPct <= session.startLevelPct &&
+            (session.mahAdded < 80f || session.sampleCount < 10)
+        if (isTrivialZeroDelta) {
+            dao.deleteSessionById(session.id)
+        } else {
+            dao.updateSession(session.copy(endTimeMs = endTimeMs, isCompleted = true))
+        }
+    }
+
+    suspend fun cleanupStaleIncompleteSessions(nowMs: Long = System.currentTimeMillis()) {
+        val stale = dao.getIncompleteSessions()
+        for (session in stale) {
+            finalizeOrDiscardSession(session, session.endTimeMs.coerceAtMost(nowMs))
+        }
+    }
+
     suspend fun clearAllSessions() =
         dao.clearAllSessions()
 }

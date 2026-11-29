@@ -85,6 +85,9 @@ class ChargingMonitorService : Service() {
         _isRunning.value = true
 
         val app = application as VoltPulseApp
+        serviceScope.launch {
+            app.chargingRepository.cleanupStaleIncompleteSessions()
+        }
         settingsJob = serviceScope.launch {
             app.settingsRepository.settingsFlow.collect { settings ->
                 currentSettings = settings
@@ -333,9 +336,7 @@ class ChargingMonitorService : Service() {
 
     private suspend fun completeActiveSession(app: VoltPulseApp, now: Long) {
         val current = activeSession ?: return
-        app.chargingRepository.updateSession(
-            current.copy(endTimeMs = now, isCompleted = true)
-        )
+        app.chargingRepository.finalizeOrDiscardSession(current, now)
         activeSession = null
         highTempAlertFired = false
         targetChargeAlertFired = false
@@ -442,11 +443,9 @@ class ChargingMonitorService : Service() {
         val sessionToClose = activeSession
         if (sessionToClose != null) {
             CoroutineScope(Dispatchers.IO).launch {
-                app.chargingRepository.updateSession(
-                    sessionToClose.copy(
-                        endTimeMs = System.currentTimeMillis(),
-                        isCompleted = true
-                    )
+                app.chargingRepository.finalizeOrDiscardSession(
+                    sessionToClose,
+                    System.currentTimeMillis()
                 )
             }
         }

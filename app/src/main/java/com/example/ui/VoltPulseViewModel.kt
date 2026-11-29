@@ -160,6 +160,7 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var latestBatteryIntent: Intent? = null
     private var lastFullBufferAppendMs = 0L
+    private var lastFullBufferPlugged: Boolean? = null
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -213,7 +214,17 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
             _liveWaveform.value = (_liveWaveform.value + point).takeLast(60)
 
             // Record into continuous full timeline every 3 seconds (up to 1200 points = 1 hour in-RAM)
+            // Reset buffer if there was a long background gap (>5 min) or a new charger plug-in event
+            // so stale/disconnected segments never compress into noisy spikes on the main chart.
             val now = snapshot.timestampMs
+            val isLongGap = lastFullBufferAppendMs > 0L && (now - lastFullBufferAppendMs > 300_000L)
+            val isNewPlugIn = lastFullBufferPlugged == false && snapshot.isPlugged
+            if (isLongGap || isNewPlugIn) {
+                _foregroundFullCurve.value = emptyList()
+                lastFullBufferAppendMs = 0L
+            }
+            lastFullBufferPlugged = snapshot.isPlugged
+
             if (lastFullBufferAppendMs == 0L || now - lastFullBufferAppendMs >= 3000L) {
                 lastFullBufferAppendMs = now
                 val currentFull = _foregroundFullCurve.value

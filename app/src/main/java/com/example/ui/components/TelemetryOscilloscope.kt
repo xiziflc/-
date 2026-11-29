@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -20,9 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +48,7 @@ import com.example.ui.theme.LocalCyberColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -82,7 +87,32 @@ fun FullTelemetryCurveChart(
 ) {
     val cyber = LocalCyberColors.current
     var activeChannels by remember { mutableStateOf(initialChannels) }
-    var inspectedIndex by remember(samples.size) { mutableStateOf<Int?>(null) }
+    var inspectedTimestampMs by remember { mutableStateOf<Long?>(null) }
+    var interactionVersion by remember { mutableIntStateOf(0) }
+
+    // Ensure samples are strictly ordered by timestamp to prevent back-and-forth line artifacts
+    val orderedSamples = remember(samples) {
+        if (samples.size < 2) {
+            samples
+        } else {
+            var monotonic = true
+            for (i in 1 until samples.size) {
+                if (samples[i].timestampMs < samples[i - 1].timestampMs) {
+                    monotonic = false
+                    break
+                }
+            }
+            if (monotonic) samples else samples.sortedBy { it.timestampMs }
+        }
+    }
+
+    // Auto-reset crosshair back to live latest point after 10s of inactivity
+    LaunchedEffect(inspectedTimestampMs, interactionVersion) {
+        if (inspectedTimestampMs != null) {
+            delay(10_000L)
+            inspectedTimestampMs = null
+        }
+    }
 
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
@@ -94,8 +124,23 @@ fun FullTelemetryCurveChart(
         CurveChannel.SOC -> cyber.signalEmerald
     }
 
-    val safeInspectedIdx = inspectedIndex?.coerceIn(0, (samples.size - 1).coerceAtLeast(0))
-    val inspectedPoint = safeInspectedIdx?.let { samples.getOrNull(it) } ?: samples.lastOrNull()
+    fun nearestIndexForTimestamp(list: List<CurveDataPoint>, targetTs: Long): Int {
+        var bestIdx = 0
+        var bestDiff = Long.MAX_VALUE
+        for (i in list.indices) {
+            val diff = abs(list[i].timestampMs - targetTs)
+            if (diff < bestDiff) {
+                bestDiff = diff
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    val safeInspectedIdx = inspectedTimestampMs?.let { ts ->
+        if (orderedSamples.isEmpty()) null else nearestIndexForTimestamp(orderedSamples, ts)
+    }
+    val inspectedPoint = safeInspectedIdx?.let { orderedSamples.getOrNull(it) } ?: orderedSamples.lastOrNull()
 
     data class CurveBounds(
         val maxPower: Float,
@@ -106,14 +151,14 @@ fun FullTelemetryCurveChart(
         val maxTemp: Float
     )
 
-    // Compute normalized ranges for each metric (memoized per samples list)
-    val (maxPower, maxCurrent, minVolt, maxVolt, minTemp, maxTemp) = remember(samples) {
-        val pMax = max(10f, (samples.maxOfOrNull { it.powerWatts } ?: 10f) * 1.15f)
-        val cMax = max(1000f, (samples.maxOfOrNull { abs(it.currentMa) } ?: 1000f) * 1.15f)
-        val vMin = ((samples.minOfOrNull { it.voltageV } ?: 3.5f) - 0.3f).coerceAtLeast(2.5f)
-        val vMax = max(vMin + 1.0f, (samples.maxOfOrNull { it.voltageV } ?: 5.0f) + 0.3f)
-        val tMin = ((samples.minOfOrNull { it.temperatureC } ?: 25f) - 3f).coerceAtLeast(15f)
-        val tMax = max(tMin + 10f, (samples.maxOfOrNull { it.temperatureC } ?: 45f) + 3f)
+    // Compute normalized ranges for each metric (memoized per orderedSamples list)
+    val (maxPower, maxCurrent, minVolt, maxVolt, minTemp, maxTemp) = remember(orderedSamples) {
+        val pMax = max(10f, (orderedSamples.maxOfOrNull { it.powerWatts } ?: 10f) * 1.15f)
+        val cMax = max(1000f, (orderedSamples.maxOfOrNull { abs(it.currentMa) } ?: 1000f) * 1.15f)
+        val vMin = ((orderedSamples.minOfOrNull { it.voltageV } ?: 3.5f) - 0.3f).coerceAtLeast(2.5f)
+        val vMax = max(vMin + 1.0f, (orderedSamples.maxOfOrNull { it.voltageV } ?: 5.0f) + 0.3f)
+        val tMin = ((orderedSamples.minOfOrNull { it.temperatureC } ?: 25f) - 3f).coerceAtLeast(15f)
+        val tMax = max(tMin + 10f, (orderedSamples.maxOfOrNull { it.temperatureC } ?: 45f) + 3f)
         CurveBounds(pMax, cMax, vMin, vMax, tMin, tMax)
     }
 
@@ -122,32 +167,29 @@ fun FullTelemetryCurveChart(
     val curveDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 6f)) }
     val crosshairDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 4f)) }
 
-    val minTs = samples.firstOrNull()?.timestampMs ?: 0L
-    val maxTs = samples.lastOrNull()?.timestampMs ?: minTs
+    val minTs = orderedSamples.firstOrNull()?.timestampMs ?: 0L
+    val maxTs = orderedSamples.lastOrNull()?.timestampMs ?: minTs
     val totalSpanMs = (maxTs - minTs).coerceAtLeast(0L)
-    val useRealTimeline = samples.size >= 2 && totalSpanMs >= 2000L
+    val useRealTimeline = orderedSamples.size >= 2 && totalSpanMs >= 2000L
     val gapThresholdMs = 45_000L
-    val gapCount = remember(samples) {
-        if (samples.size < 2) 0
-        else (1 until samples.size).count { samples[it].timestampMs - samples[it - 1].timestampMs > gapThresholdMs }
+    val gapCount = remember(orderedSamples) {
+        if (orderedSamples.size < 2) 0
+        else (1 until orderedSamples.size).count { orderedSamples[it].timestampMs - orderedSamples[it - 1].timestampMs > gapThresholdMs }
     }
 
+    val latestSamples by rememberUpdatedState(orderedSamples)
+    val latestMinTs by rememberUpdatedState(minTs)
+    val latestTotalSpanMs by rememberUpdatedState(totalSpanMs)
+    val latestUseRealTimeline by rememberUpdatedState(useRealTimeline)
+
     fun nearestIndexForFraction(frac: Float): Int {
-        if (samples.isEmpty()) return 0
-        if (!useRealTimeline) {
-            return (frac * (samples.size - 1)).roundToInt().coerceIn(0, samples.lastIndex)
+        val list = latestSamples
+        if (list.isEmpty()) return 0
+        if (!latestUseRealTimeline) {
+            return (frac * (list.size - 1)).roundToInt().coerceIn(0, list.lastIndex)
         }
-        val targetTs = minTs + (frac * totalSpanMs).toLong()
-        var bestIdx = 0
-        var bestDiff = Long.MAX_VALUE
-        for (i in samples.indices) {
-            val diff = abs(samples[i].timestampMs - targetTs)
-            if (diff < bestDiff) {
-                bestDiff = diff
-                bestIdx = i
-            }
-        }
-        return bestIdx
+        val targetTs = latestMinTs + (frac * latestTotalSpanMs).toLong()
+        return nearestIndexForTimestamp(list, targetTs)
     }
 
     Column(
@@ -185,13 +227,16 @@ fun FullTelemetryCurveChart(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
+                    .clickable(enabled = safeInspectedIdx != null) {
+                        inspectedTimestampMs = null
+                    }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = if (safeInspectedIdx != null) {
-                        "光标 ${timeFormat.format(Date(inspectedPoint.timestampMs))}"
+                        "光标 ${timeFormat.format(Date(inspectedPoint.timestampMs))} · 点此回实时"
                     } else {
                         "最新 ${timeFormat.format(Date(inspectedPoint.timestampMs))}"
                     },
@@ -244,7 +289,7 @@ fun FullTelemetryCurveChart(
         }
 
         // Main Interactive Canvas
-        if (samples.size < 2) {
+        if (orderedSamples.size < 2) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -264,18 +309,28 @@ fun FullTelemetryCurveChart(
                     .fillMaxWidth()
                     .height(chartHeight)
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
-                    .pointerInput(samples) {
+                    .pointerInput(Unit) {
                         detectTapGestures { offset ->
                             val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            inspectedIndex = nearestIndexForFraction(frac)
+                            val idx = nearestIndexForFraction(frac)
+                            inspectedTimestampMs = latestSamples.getOrNull(idx)?.timestampMs
+                            interactionVersion += 1
                         }
                     }
-                    .pointerInput(samples) {
+                    .pointerInput(Unit) {
                         detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val idx = nearestIndexForFraction(frac)
+                                inspectedTimestampMs = latestSamples.getOrNull(idx)?.timestampMs
+                                interactionVersion += 1
+                            },
                             onHorizontalDrag = { change, _ ->
                                 change.consume()
                                 val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                inspectedIndex = nearestIndexForFraction(frac)
+                                val idx = nearestIndexForFraction(frac)
+                                inspectedTimestampMs = latestSamples.getOrNull(idx)?.timestampMs
+                                interactionVersion += 1
                             }
                         )
                     }
@@ -289,7 +344,7 @@ fun FullTelemetryCurveChart(
                     CurveChannel.SOC -> (pt.levelPct / 100f).coerceIn(0f, 1f)
                 }
 
-                // Cached curves & gridlines (rebuilt only when size, samples, or activeChannels change)
+                // Cached curves & gridlines (rebuilt only when size, orderedSamples, or activeChannels change)
                 Spacer(
                     modifier = Modifier
                         .fillMaxSize()
@@ -297,10 +352,10 @@ fun FullTelemetryCurveChart(
                             val w = size.width
                             val h = size.height
                             val gridColor = cyber.gridLine.copy(alpha = 0.45f)
-                            val stepX = w / (samples.size - 1).coerceAtLeast(1)
+                            val stepX = w / (orderedSamples.size - 1).coerceAtLeast(1)
 
                             fun xFor(idx: Int): Float = if (useRealTimeline) {
-                                ((samples[idx].timestampMs - minTs).toFloat() / totalSpanMs.toFloat()).coerceIn(0f, 1f) * w
+                                ((orderedSamples[idx].timestampMs - minTs).toFloat() / totalSpanMs.toFloat()).coerceIn(0f, 1f) * w
                             } else {
                                 idx * stepX
                             }
@@ -318,12 +373,16 @@ fun FullTelemetryCurveChart(
                                 val linePath = Path()
                                 val fillPath = if (fillArea) Path() else null
                                 var hasOpenSegment = false
+                                var lastDrawnX = Float.NEGATIVE_INFINITY
+                                val minPixelStep = 1.25f
 
-                                samples.forEachIndexed { idx, pt ->
+                                orderedSamples.forEachIndexed { idx, pt ->
                                     val x = xFor(idx)
                                     val y = h - normFor(channel, pt) * h
                                     val isGapAfterPrev = idx > 0 &&
-                                        (samples[idx].timestampMs - samples[idx - 1].timestampMs > gapThresholdMs)
+                                        (orderedSamples[idx].timestampMs - orderedSamples[idx - 1].timestampMs > gapThresholdMs)
+                                    val isNextGap = idx < orderedSamples.lastIndex &&
+                                        (orderedSamples[idx + 1].timestampMs - orderedSamples[idx].timestampMs > gapThresholdMs)
 
                                     if (idx == 0 || isGapAfterPrev) {
                                         if (fillPath != null && hasOpenSegment) {
@@ -336,11 +395,13 @@ fun FullTelemetryCurveChart(
                                             fillPath.lineTo(x, y)
                                         }
                                         hasOpenSegment = true
-                                    } else {
+                                        lastDrawnX = x
+                                    } else if (idx == orderedSamples.lastIndex || isNextGap || abs(x - lastDrawnX) >= minPixelStep) {
                                         linePath.lineTo(x, y)
                                         fillPath?.lineTo(x, y)
+                                        lastDrawnX = x
                                     }
-                                    if (fillPath != null && idx == samples.lastIndex && hasOpenSegment) {
+                                    if (fillPath != null && idx == orderedSamples.lastIndex && hasOpenSegment) {
                                         fillPath.lineTo(x, h)
                                         fillPath.close()
                                     }
@@ -391,22 +452,25 @@ fun FullTelemetryCurveChart(
                                         strokeWidth = 1f
                                     )
                                 }
-                                for (i in 1 until samples.size) {
-                                    if (samples[i].timestampMs - samples[i - 1].timestampMs > gapThresholdMs) {
+                                for (i in 1 until orderedSamples.size) {
+                                    if (orderedSamples[i].timestampMs - orderedSamples[i - 1].timestampMs > gapThresholdMs) {
                                         val gx1 = xFor(i - 1)
                                         val gx2 = xFor(i)
-                                        drawRect(
-                                            color = cyber.lucyRose.copy(alpha = 0.08f),
-                                            topLeft = Offset(gx1, 0f),
-                                            size = androidx.compose.ui.geometry.Size((gx2 - gx1).coerceAtLeast(2f), h)
-                                        )
-                                        drawLine(
-                                            color = cyber.lucyRose.copy(alpha = 0.45f),
-                                            start = Offset(gx1, 0f),
-                                            end = Offset(gx1, h),
-                                            strokeWidth = 1f,
-                                            pathEffect = gapDashEffect
-                                        )
+                                        val gapWidth = gx2 - gx1
+                                        if (gapWidth >= 3f) {
+                                            drawRect(
+                                                color = cyber.lucyRose.copy(alpha = 0.08f),
+                                                topLeft = Offset(gx1, 0f),
+                                                size = androidx.compose.ui.geometry.Size(gapWidth, h)
+                                            )
+                                            drawLine(
+                                                color = cyber.lucyRose.copy(alpha = 0.45f),
+                                                start = Offset(gx1, 0f),
+                                                end = Offset(gx1, h),
+                                                strokeWidth = 1f,
+                                                pathEffect = gapDashEffect
+                                            )
+                                        }
                                     }
                                 }
                                 for (curve in cachedCurves) {
@@ -423,10 +487,10 @@ fun FullTelemetryCurveChart(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
-                    val stepX = w / (samples.size - 1).coerceAtLeast(1)
-                    val highlightIdx = safeInspectedIdx ?: samples.lastIndex
+                    val stepX = w / (orderedSamples.size - 1).coerceAtLeast(1)
+                    val highlightIdx = safeInspectedIdx ?: orderedSamples.lastIndex
                     val hx = if (useRealTimeline) {
-                        ((samples[highlightIdx].timestampMs - minTs).toFloat() / totalSpanMs.toFloat()).coerceIn(0f, 1f) * w
+                        ((orderedSamples[highlightIdx].timestampMs - minTs).toFloat() / totalSpanMs.toFloat()).coerceIn(0f, 1f) * w
                     } else {
                         highlightIdx * stepX
                     }
@@ -439,7 +503,7 @@ fun FullTelemetryCurveChart(
                             pathEffect = crosshairDashEffect
                         )
                     }
-                    val pt = samples[highlightIdx]
+                    val pt = orderedSamples[highlightIdx]
                     activeChannels.forEach { ch ->
                         val y = h - normFor(ch, pt) * h
                         drawCircle(
@@ -460,12 +524,12 @@ fun FullTelemetryCurveChart(
             )
 
             // X-axis Timeline & Peak/Avg Footer
-            val (firstTimeStr, lastTimeStr, peakWFloat, avgWFloat, peakTFloat) = remember(samples) {
-                val ft = timeFormat.format(Date(samples.first().timestampMs))
-                val lt = timeFormat.format(Date(samples.last().timestampMs))
-                val pw = samples.maxOf { it.powerWatts }
-                val aw = samples.map { it.powerWatts }.average().toFloat()
-                val pt = samples.maxOf { it.temperatureC }
+            val (firstTimeStr, lastTimeStr, peakWFloat, avgWFloat, peakTFloat) = remember(orderedSamples) {
+                val ft = timeFormat.format(Date(orderedSamples.first().timestampMs))
+                val lt = timeFormat.format(Date(orderedSamples.last().timestampMs))
+                val pw = orderedSamples.maxOf { it.powerWatts }
+                val aw = orderedSamples.map { it.powerWatts }.average().toFloat()
+                val pt = orderedSamples.maxOf { it.temperatureC }
                 CurveSummary(ft, lt, pw, aw, pt)
             }
 
