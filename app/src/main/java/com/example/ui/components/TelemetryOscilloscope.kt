@@ -236,14 +236,20 @@ fun FullTelemetryCurveChart(
             ) {
                 Text(
                     text = if (safeInspectedIdx != null) {
-                        "光标 ${timeFormat.format(Date(inspectedPoint.timestampMs))} · 点此回实时"
+                        "光标 ${timeFormat.format(Date(inspectedPoint.timestampMs))}"
                     } else {
                         "最新 ${timeFormat.format(Date(inspectedPoint.timestampMs))}"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = cyber.lucyPearl
+                    color = if (safeInspectedIdx != null) cyber.neonCyan else cyber.lucyPearl,
+                    maxLines = 1,
+                    modifier = Modifier.padding(end = 8.dp)
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.weight(1f, fill = false),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     if (CurveChannel.POWER in activeChannels) {
                         Text(
                             text = String.format(Locale.US, "%.1fW", inspectedPoint.powerWatts),
