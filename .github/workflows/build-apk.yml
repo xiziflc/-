@@ -63,7 +63,7 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Publish Debug APK to GitHub Release
+      - name: Publish Debug APK to GitHub Release (Main Generic)
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,6 +78,26 @@ jobs:
             gh release edit latest-debug --title "$TITLE" --notes "$NOTES"
           else
             gh release create latest-debug VoltPulse-debug.apk \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --prerelease
+          fi
+
+      - name: Publish Xiaomi 13 CPE Dedicated APK to GitHub Release
+        if: github.ref == 'refs/heads/xiaomi13-cpe'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk VoltPulse-xiaomi13-cpe-debug.apk
+          BUILD_TIME="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          TITLE="【小米专用】VoltPulse 小米13 CPE 专享版 (${BUILD_TIME})"
+          NOTES="$(printf '📌 **备注：小米专用（专为小米 13 长期连接拓展坞插电作 CPE 定制）**\n\n- **定制充停策略**：电量 `< 30%%` 自动恢复充电，充至 `≥ 80%%` 停止充电（支持免 Root 澎湃OS 80%% 电池保护协同守护、免 Root 智能插座 HTTP Webhook 自动通断、以及 Root `qcom-battery` 内核节点直控三模式）\n- **CPE 流量监控**：支持蜂窝实时上下行网速、拓展坞 USB 网卡/热点在线拓扑探测、今日/本月累计流量、热点共享流量独立拆分与月度套餐预警\n- **构建时间**：%s (北京时间)\n- **分支 / Commit**：`xiaomi13-cpe` (`%s`)\n- **最新提交**：%s' "$BUILD_TIME" "${GITHUB_SHA::7}" "$COMMIT_MSG")"
+          if gh release view xiaomi13-cpe >/dev/null 2>&1; then
+            gh release upload xiaomi13-cpe VoltPulse-xiaomi13-cpe-debug.apk --clobber
+            gh release edit xiaomi13-cpe --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create xiaomi13-cpe VoltPulse-xiaomi13-cpe-debug.apk \
               --title "$TITLE" \
               --notes "$NOTES" \
               --prerelease

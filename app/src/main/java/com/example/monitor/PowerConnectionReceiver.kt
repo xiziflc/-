@@ -19,9 +19,15 @@ class PowerConnectionReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val app = context.applicationContext as? VoltPulseApp
-                    val enabled = app?.settingsRepository?.getSnapshot()?.autoStartOnCharge ?: true
-                    if (enabled) {
+                    val snapshot = app?.settingsRepository?.getSnapshot()
+                    if (snapshot?.autoStartOnCharge != false) {
                         ChargingWorkScheduler.scheduleChargingSentinel(context.applicationContext)
+                    }
+                    if (snapshot?.cpeEnabled == true) {
+                        ChargingMonitorService.start(
+                            context = context.applicationContext,
+                            autoStopOnUnplug = false
+                        )
                     }
                 } finally {
                     pending.finish()

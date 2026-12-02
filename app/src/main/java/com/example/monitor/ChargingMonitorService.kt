@@ -20,6 +20,8 @@ import com.example.R
 import com.example.VoltPulseApp
 import com.example.data.BatteryTelemetry
 import com.example.data.CalibrationSettings
+import com.example.data.CpeTrafficMonitor
+import com.example.data.CpeTrafficSnapshot
 import com.example.data.DiagnosticLogger
 import com.example.data.db.ChargingSessionEntity
 import com.example.data.db.TelemetrySampleEntity
@@ -64,6 +66,8 @@ class ChargingMonitorService : Service() {
     private var idleZeroPowerSinceMs: Long? = null
     private var highTempAlertFired = false
     private var targetChargeAlertFired = false
+    private var trafficQuotaAlertFired = false
+    private var lastAlertCycleStartMs = 0L
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var lastBatteryIntent: Intent? = null
@@ -112,7 +116,9 @@ class ChargingMonitorService : Service() {
 
         val app = application as VoltPulseApp
         val initialSnapshot = app.batteryReader.readSnapshot(currentSettings, lastBatteryIntent)
-        val notification = buildOngoingNotification(initialSnapshot)
+        val initialTraffic = app.cpeTrafficMonitor.sample(currentSettings)
+        _liveTrafficSnapshot.value = initialTraffic
+        val notification = buildOngoingNotification(initialSnapshot, initialTraffic)
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -171,9 +177,18 @@ class ChargingMonitorService : Service() {
             while (isActive) {
                 val now = System.currentTimeMillis()
                 val telemetry = app.batteryReader.readSnapshot(currentSettings, lastBatteryIntent)
+                val traffic = app.cpeTrafficMonitor.sample(currentSettings)
                 _liveServiceTelemetry.value = telemetry
+                _liveTrafficSnapshot.value = traffic
 
-                updateNotification(telemetry)
+                val cpeAlert = CpeChargeController.onTelemetryTick(telemetry, currentSettings, now)
+                if (cpeAlert != null) {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(NOTIFICATION_ID_CPE_ALERT, buildAlertNotification(cpeAlert.title, cpeAlert.body))
+                }
+                checkTrafficQuotaAlert(traffic)
+
+                updateNotification(telemetry, traffic)
 
                 if (telemetry.isPlugged) {
                     unpluggedSinceMs = null
@@ -188,7 +203,9 @@ class ChargingMonitorService : Service() {
                                 "Auto-completing session #${activeSession?.id} due to idle 0W for ${(now - idleStart) / 1000}s (SOC=${telemetry.levelPct}%)"
                             )
                             completeActiveSession(app, now)
-                            releaseWakeLockIfHeld()
+                            if (!currentSettings.cpeEnabled) {
+                                releaseWakeLockIfHeld()
+                            }
                         } else if (activeSession != null) {
                             // Keep sampling during brief zero-power dips (e.g. handshake renegotiation)
                             acquireWakeLockIfNeeded()
@@ -202,12 +219,15 @@ class ChargingMonitorService : Service() {
                     }
                 } else {
                     idleZeroPowerSinceMs = null
-                    releaseWakeLockIfHeld()
+                    if (!currentSettings.cpeEnabled) {
+                        releaseWakeLockIfHeld()
+                    }
                     if (activeSession != null) {
                         DiagnosticLogger.log("SESSION", "Unplugged -> completing session #${activeSession?.id}")
                         completeActiveSession(app, now)
                     }
-                    if (autoStopOnUnplug) {
+                    // Never auto-stop service when CPE 30%-80% guard is active so it can re-enable charging at <30%!
+                    if (autoStopOnUnplug && !currentSettings.cpeEnabled) {
                         val disconnectedAt = unpluggedSinceMs ?: now.also { unpluggedSinceMs = it }
                         if (now - disconnectedAt >= AUTO_STOP_DELAY_MS) {
                             if (currentSettings.autoStartOnCharge) {
@@ -361,12 +381,36 @@ class ChargingMonitorService : Service() {
         }
     }
 
-    private fun updateNotification(telemetry: BatteryTelemetry) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(telemetry))
+    private fun checkTrafficQuotaAlert(traffic: CpeTrafficSnapshot) {
+        if (!currentSettings.cpeEnabled || !currentSettings.enableAlerts) return
+        if (traffic.billingCycleStartMs != lastAlertCycleStartMs) {
+            lastAlertCycleStartMs = traffic.billingCycleStartMs
+            trafficQuotaAlertFired = false
+        }
+        val usedPct = traffic.planUsedPct
+        if (usedPct < currentSettings.trafficAlertThresholdPct - 3) {
+            trafficQuotaAlertFired = false
+        }
+        if (!trafficQuotaAlertFired && usedPct >= currentSettings.trafficAlertThresholdPct) {
+            trafficQuotaAlertFired = true
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val usedStr = CpeTrafficMonitor.formatBytes(traffic.cycleTotalBytes)
+            val planStr = String.format(Locale.US, "%.0f GB", currentSettings.monthlyDataPlanGb)
+            val title = "📡 小米13 CPE 月度流量预警 ($usedPct%)"
+            val body = "本结算周期已消耗 $usedStr / $planStr（共享热点/拓展坞 ${CpeTrafficMonitor.formatBytes(traffic.cycleTetheringBytes)}），请注意套餐余量。"
+            nm.notify(NOTIFICATION_ID_TRAFFIC_ALERT, buildAlertNotification(title, body))
+        }
     }
 
-    private fun buildOngoingNotification(telemetry: BatteryTelemetry): Notification {
+    private fun updateNotification(telemetry: BatteryTelemetry, traffic: CpeTrafficSnapshot) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(telemetry, traffic))
+    }
+
+    private fun buildOngoingNotification(
+        telemetry: BatteryTelemetry,
+        traffic: CpeTrafficSnapshot
+    ): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -388,12 +432,23 @@ class ChargingMonitorService : Service() {
         val voltStr = String.format(Locale.US, "%.2fV", telemetry.calibratedVoltageV)
         val tempStr = String.format(Locale.US, "%.1f°C", telemetry.temperatureC)
 
-        val title = if (telemetry.isPlugged) {
-            "⚡ $powerStr · ${telemetry.levelPct}% · ${telemetry.detectedProtocol.kind.shortLabel}"
+        val (title, content) = if (currentSettings.cpeEnabled) {
+            val cpePhase = CpeChargeController.state.value.phase.badge
+            val rxSpd = CpeTrafficMonitor.formatSpeed(traffic.rxBytesPerSec)
+            val txSpd = CpeTrafficMonitor.formatSpeed(traffic.txBytesPerSec)
+            val todayStr = CpeTrafficMonitor.formatBytes(traffic.todayTotalBytes)
+            val monthStr = CpeTrafficMonitor.formatBytes(traffic.cycleTotalBytes)
+            val planGb = currentSettings.monthlyDataPlanGb.toInt()
+            "📡 小米CPE ${telemetry.levelPct}% [$cpePhase] · ↓$rxSpd ↑$txSpd" to
+                "今日 $todayStr | 本月 $monthStr/${planGb}G | $powerStr · $tempStr"
         } else {
-            "🌙 LUCY 遥测 · ${telemetry.levelPct}% · $powerStr"
+            val t = if (telemetry.isPlugged) {
+                "⚡ $powerStr · ${telemetry.levelPct}% · ${telemetry.detectedProtocol.kind.shortLabel}"
+            } else {
+                "🌙 LUCY 遥测 · ${telemetry.levelPct}% · $powerStr"
+            }
+            t to "电流 $currentStr | 电压 $voltStr | 温度 $tempStr"
         }
-        val content = "电流 $currentStr | 电压 $voltStr | 温度 $tempStr"
 
         return NotificationCompat.Builder(this, CHANNEL_MONITOR_ID)
             .setSmallIcon(R.drawable.ic_stat_volt)
@@ -466,6 +521,8 @@ class ChargingMonitorService : Service() {
         private const val NOTIFICATION_ID_ONGOING = 4096
         private const val NOTIFICATION_ID_TEMP_ALERT = 4097
         private const val NOTIFICATION_ID_TARGET_ALERT = 4098
+        private const val NOTIFICATION_ID_CPE_ALERT = 4099
+        private const val NOTIFICATION_ID_TRAFFIC_ALERT = 4100
         private const val SAMPLE_INTERVAL_MS = 2000L
         private const val PERSIST_POINT_INTERVAL_MS = 5000L
         private const val AUTO_STOP_DELAY_MS = 6000L
@@ -479,6 +536,9 @@ class ChargingMonitorService : Service() {
 
         private val _liveServiceTelemetry = MutableStateFlow<BatteryTelemetry?>(null)
         val liveServiceTelemetry: StateFlow<BatteryTelemetry?> = _liveServiceTelemetry.asStateFlow()
+
+        private val _liveTrafficSnapshot = MutableStateFlow(CpeTrafficSnapshot())
+        val liveTrafficSnapshot: StateFlow<CpeTrafficSnapshot> = _liveTrafficSnapshot.asStateFlow()
 
         fun ensureNotificationChannels(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

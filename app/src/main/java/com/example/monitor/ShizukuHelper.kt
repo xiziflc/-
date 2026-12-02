@@ -14,13 +14,18 @@ data class ShizukuStatus(
     val isInstalled: Boolean = false,
     val isBinderAlive: Boolean = false,
     val isPermissionGranted: Boolean = false,
+    val shizukuUid: Int = -1,
     val dozeWhitelisted: Boolean = false,
     val runInBackgroundAllowed: Boolean = false,
+    val usageStatsAllowed: Boolean = false,
     val standbyBucket: String = "未知",
     val lastActionMessage: String = ""
 ) {
     val isReadyForHardening: Boolean
         get() = isInstalled && isBinderAlive && isPermissionGranted
+
+    val isRootMode: Boolean
+        get() = isReadyForHardening && shizukuUid == 0
 
     val isHardened: Boolean
         get() = isReadyForHardening && dozeWhitelisted && runInBackgroundAllowed
@@ -64,12 +69,16 @@ object ShizukuHelper {
             )
         }
 
+        val uid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
         val pkg = context.packageName
         val wlOut = execShell("cmd deviceidle whitelist").getOrDefault("")
         val dozeWhitelisted = wlOut.lines().any { it.contains(pkg) }
 
         val appopsOut = execShell("appops get $pkg RUN_ANY_IN_BACKGROUND").getOrDefault("")
         val runInBgAllowed = appopsOut.contains("allow", ignoreCase = true)
+
+        val usageOut = execShell("appops get $pkg GET_USAGE_STATS").getOrDefault("")
+        val usageAllowed = usageOut.contains("allow", ignoreCase = true)
 
         val bucketOut = execShell("am get-standby-bucket $pkg").getOrDefault("").trim()
         val bucketLabel = when {
@@ -86,8 +95,10 @@ object ShizukuHelper {
             isInstalled = installed,
             isBinderAlive = true,
             isPermissionGranted = true,
+            shizukuUid = uid,
             dozeWhitelisted = dozeWhitelisted,
             runInBackgroundAllowed = runInBgAllowed,
+            usageStatsAllowed = usageAllowed,
             standbyBucket = bucketLabel,
             lastActionMessage = lastMessage
         )
@@ -119,6 +130,7 @@ object ShizukuHelper {
             "appops set $pkg RUN_IN_BACKGROUND allow",
             "appops set $pkg RUN_ANY_IN_BACKGROUND allow",
             "appops set $pkg WAKE_LOCK allow",
+            "appops set $pkg GET_USAGE_STATS allow",
             "am set-standby-bucket $pkg active"
         )
 
@@ -129,11 +141,21 @@ object ShizukuHelper {
         }
 
         val msg = if (results.all { it }) {
-            "已完成 Doze 白名单、后台运行与活跃桶加固"
+            "已完成 Doze 白名单、后台常驻与 CPE 流量统计权限一键加固"
         } else {
             "部分加固命令未返回成功 (${results.count { it }}/${results.size})，详情见诊断日志"
         }
         return checkStatus(context, msg)
+    }
+
+    fun grantUsageStatsViaShizuku(context: Context): Boolean {
+        val pkg = context.packageName
+        if (!runCatching { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)) {
+            return false
+        }
+        val res = execShell("appops set $pkg GET_USAGE_STATS allow")
+        DiagnosticLogger.log("SHIZUKU", "grantUsageStats -> ${res.getOrElse { it.message ?: "err" }}")
+        return res.isSuccess
     }
 
     fun openShizukuApp(context: Context) {
@@ -154,7 +176,7 @@ object ShizukuHelper {
         runCatching { context.startActivity(intent) }
     }
 
-    private fun execShell(command: String): Result<String> = runCatching {
+    fun execShell(command: String): Result<String> = runCatching {
         val method = Shizuku::class.java.getDeclaredMethod(
             "newProcess",
             Array<String>::class.java,
@@ -169,5 +191,30 @@ object ShizukuHelper {
             error("exit=$exitCode: $stderr")
         }
         stdout.ifBlank { stderr }
+    }
+
+    fun execRootCommand(command: String): Result<String> {
+        // 1. Try Shizuku if Shizuku itself is running as root (uid == 0)
+        val shizukuRoot = runCatching {
+            Shizuku.pingBinder() &&
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED &&
+                Shizuku.getUid() == 0
+        }.getOrDefault(false)
+
+        if (shizukuRoot) {
+            return execShell(command)
+        }
+
+        // 2. Try standard `su -c` (Magisk / KernelSU / APatch)
+        return runCatching {
+            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
+            val stdout = BufferedReader(InputStreamReader(process.inputStream)).readText()
+            val stderr = BufferedReader(InputStreamReader(process.errorStream)).readText()
+            val exitCode = process.waitFor()
+            if (exitCode != 0) {
+                error("su exit=$exitCode: ${stderr.ifBlank { stdout }.trim()}")
+            }
+            stdout.ifBlank { stderr }
+        }
     }
 }

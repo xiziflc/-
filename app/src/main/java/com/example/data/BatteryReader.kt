@@ -212,8 +212,10 @@ class BatteryReader(private val context: Context) {
             Triple("OPPO / SuperVOOC", "oplus_fastchg_status", "/sys/class/oplus_chg/battery/fastchg_status"),
             Triple("OPPO / SuperVOOC", "voocchg_ing", "/sys/class/power_supply/battery/voocchg_ing"),
             Triple("OPPO / SuperVOOC", "oplus_adapter_type", "/sys/class/oplus_chg/usb/otg_switch"),
-            // Xiaomi 13 / HyperOS Mi Turbo nodes
+            // Xiaomi 13 / HyperOS Mi Turbo & CPE Charge Control nodes
             Triple("Xiaomi 13 / Mi Turbo", "quick_charge_type", "/sys/class/power_supply/usb/quick_charge_type"),
+            Triple("Xiaomi 13 / Mi Turbo", "qcom/night_charging", "/sys/class/qcom-battery/night_charging"),
+            Triple("Xiaomi 13 / Mi Turbo", "qcom/input_suspend", "/sys/class/qcom-battery/input_suspend"),
             Triple("Xiaomi 13 / Mi Turbo", "bms/cycle_count", "/sys/class/power_supply/bms/cycle_count"),
             Triple("Xiaomi 13 / Mi Turbo", "bms/charge_full", "/sys/class/power_supply/bms/charge_full"),
             // Qualcomm / Nut Pro 3 / USB PD & PPS nodes

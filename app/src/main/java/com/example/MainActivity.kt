@@ -25,10 +25,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
@@ -60,11 +62,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.DiagnosticExporter
 import com.example.data.DiagnosticLogger
+import com.example.monitor.CpeChargeController
 import com.example.monitor.KeepAliveHelper
 import com.example.monitor.ShizukuHelper
 import com.example.ui.VoltPulseViewModel
 import com.example.ui.components.CyberGridBackdrop
 import com.example.ui.screens.CalibrationScreen
+import com.example.ui.screens.CpeScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.MonitorScreen
 import com.example.ui.screens.SentinelScreen
@@ -77,6 +81,7 @@ private enum class VoltPulseTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
+    CPE("cpe", "小米CPE", Icons.Filled.Router, Icons.Outlined.Router),
     MONITOR("monitor", "遥测", Icons.Filled.Bolt, Icons.Outlined.Bolt),
     HISTORY("history", "日志", Icons.Filled.History, Icons.Outlined.History),
     SENTINEL("sentinel", "保活", Icons.Filled.Shield, Icons.Outlined.Shield),
@@ -162,7 +167,7 @@ private fun VoltPulseRoot(
     val lifecycleOwner = LocalLifecycleOwner.current
     val cyber = LocalCyberColors.current
 
-    var currentTab by rememberSaveable { mutableStateOf(VoltPulseTab.MONITOR) }
+    var currentTab by rememberSaveable { mutableStateOf(VoltPulseTab.CPE) }
     val selectedSession by viewModel.selectedSession.collectAsStateWithLifecycle()
 
     DisposableEffect(lifecycleOwner) {
@@ -192,8 +197,8 @@ private fun VoltPulseRoot(
         }
     }
 
-    if (currentTab != VoltPulseTab.MONITOR && selectedSession == null) {
-        BackHandler { currentTab = VoltPulseTab.MONITOR }
+    if (currentTab != VoltPulseTab.CPE && selectedSession == null) {
+        BackHandler { currentTab = VoltPulseTab.CPE }
     }
 
     CyberGridBackdrop(modifier = Modifier.fillMaxSize()) {
@@ -202,6 +207,18 @@ private fun VoltPulseRoot(
 
             val screenContent: @Composable (Modifier) -> Unit = { contentMod ->
                 when (currentTab) {
+                    VoltPulseTab.CPE -> CpeTabHost(
+                        viewModel = viewModel,
+                        onRequestNotificationPermission = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !viewModel.keepAliveStatus.value.notificationsEnabled
+                            ) {
+                                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        modifier = contentMod
+                    )
+
                     VoltPulseTab.MONITOR -> MonitorTabHost(
                         viewModel = viewModel,
                         onRequestNotificationPermission = {
@@ -493,6 +510,71 @@ private fun CalibrationTabHost(
         onTempThresholdChange = viewModel::setTempAlertThreshold,
         onTargetPctChange = viewModel::setTargetChargeAlertPct,
         onResetCalibration = viewModel::resetCalibration,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun CpeTabHost(
+    viewModel: VoltPulseViewModel,
+    onRequestNotificationPermission: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val cpeState by viewModel.cpeControlState.collectAsStateWithLifecycle()
+    val traffic by viewModel.cpeTraffic.collectAsStateWithLifecycle()
+    val trafficWaveform by viewModel.trafficWaveform.collectAsStateWithLifecycle()
+    val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
+    val isServiceRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
+
+    CpeScreen(
+        telemetry = telemetry,
+        settings = settings,
+        cpeState = cpeState,
+        traffic = traffic,
+        trafficWaveform = trafficWaveform,
+        shizukuStatus = shizukuStatus,
+        isServiceRunning = isServiceRunning,
+        onToggleCpeEnabled = { enabled ->
+            if (enabled && !isServiceRunning) {
+                onRequestNotificationPermission()
+            }
+            viewModel.setCpeEnabled(enabled)
+        },
+        onToggleService = {
+            if (!isServiceRunning) {
+                onRequestNotificationPermission()
+            }
+            viewModel.toggleMonitorService()
+        },
+        onSelectControlMode = viewModel::setCpeControlMode,
+        onUpdateThresholds = viewModel::setCpeThresholds,
+        onOpenXiaomiBatteryProtection = { CpeChargeController.openXiaomiBatteryProtectionSettings(context) },
+        onOpenTetheringSettings = { CpeChargeController.openTetheringSettings(context) },
+        onSaveWebhookConfig = { onUrl, offUrl, method, auth, bodyOn, bodyOff ->
+            viewModel.saveWebhookConfig(onUrl, offUrl, method, auth, bodyOn, bodyOff)
+            Toast.makeText(context, "已保存智能插座 Webhook 配置", Toast.LENGTH_SHORT).show()
+        },
+        onTestWebhook = { enable ->
+            viewModel.testWebhookNow(enable) { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        },
+        onToggleRootPreferNightCharging = viewModel::setRootPreferNightChargingNode,
+        onTestRootSwitch = { enable ->
+            viewModel.testRootSwitchNow(enable) { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        },
+        onGrantUsagePermission = viewModel::grantOrOpenUsageStatsPermission,
+        onResetTrafficSession = {
+            viewModel.resetCpeTrafficSession()
+            Toast.makeText(context, "已重置本次 CPE 会话流量起点", Toast.LENGTH_SHORT).show()
+        },
+        onChangeMonthlyPlanGb = viewModel::setMonthlyDataPlanGb,
+        onChangeBillingDay = viewModel::setBillingCycleDay,
         modifier = modifier
     )
 }

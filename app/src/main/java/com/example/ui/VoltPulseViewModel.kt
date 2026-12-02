@@ -10,19 +10,25 @@ import androidx.lifecycle.viewModelScope
 import com.example.VoltPulseApp
 import com.example.data.BatteryTelemetry
 import com.example.data.CalibrationSettings
+import com.example.data.CpeControlMode
+import com.example.data.CpeTrafficMonitor
+import com.example.data.CpeTrafficSnapshot
 import com.example.data.CurrentUnitMode
 import com.example.data.DeviceProfileId
 import com.example.data.SysfsProbeItem
+import com.example.data.TrafficSpeedPoint
+import com.example.data.WebhookHttpMethod
 import com.example.data.db.ChargingSessionEntity
 import com.example.data.db.TelemetrySampleEntity
 import com.example.monitor.ChargingMonitorService
 import com.example.monitor.ChargingWorkScheduler
+import com.example.monitor.CpeChargeController
+import com.example.monitor.CpeControlState
 import com.example.monitor.KeepAliveHelper
 import com.example.monitor.KeepAliveStatus
 import com.example.monitor.ShizukuHelper
 import com.example.monitor.ShizukuStatus
 import com.example.ui.components.CurveDataPoint
-import rikka.shizuku.Shizuku
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -37,6 +43,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class VoltPulseViewModel(application: Application) : AndroidViewModel(application) {
@@ -45,6 +52,7 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
     private val batteryReader = app.batteryReader
     private val settingsRepo = app.settingsRepository
     private val chargingRepo = app.chargingRepository
+    private val trafficMonitor = app.cpeTrafficMonitor
 
     val settings: StateFlow<CalibrationSettings> = settingsRepo.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -69,6 +77,14 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _telemetry = MutableStateFlow(BatteryTelemetry())
     val telemetry: StateFlow<BatteryTelemetry> = _telemetry.asStateFlow()
+
+    val cpeControlState: StateFlow<CpeControlState> = CpeChargeController.state
+
+    private val _cpeTraffic = MutableStateFlow(CpeTrafficSnapshot())
+    val cpeTraffic: StateFlow<CpeTrafficSnapshot> = _cpeTraffic.asStateFlow()
+
+    private val _trafficWaveform = MutableStateFlow<List<TrafficSpeedPoint>>(emptyList())
+    val trafficWaveform: StateFlow<List<TrafficSpeedPoint>> = _trafficWaveform.asStateFlow()
 
     // Short-window 60s high-resolution live waveform (1s tick)
     private val _liveWaveform = MutableStateFlow<List<CurveDataPoint>>(emptyList())
@@ -99,11 +115,6 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /**
-     * Complete session curve: prefers the persistent Room charging session curve when available
-     * (survives background/screen-off from plug-in to 100%), otherwise uses the continuous
-     * foreground timeline buffer so users always see a complete unbroken curve.
-     */
     val fullSessionCurve: StateFlow<List<CurveDataPoint>> = combine(
         activeRoomCurve,
         _foregroundFullCurve
@@ -202,7 +213,22 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
         val snapshot = batteryReader.readSnapshot(currentSettings, latestBatteryIntent)
         _telemetry.value = snapshot
 
+        val trafficSnap = trafficMonitor.sample(currentSettings)
+        _cpeTraffic.value = trafficSnap
+
+        // If background service is not running, still keep CPE status preview fresh
+        if (!isServiceRunning.value) {
+            CpeChargeController.onTelemetryTick(snapshot, currentSettings, snapshot.timestampMs)
+        }
+
         if (appendWaveform) {
+            val speedPoint = TrafficSpeedPoint(
+                timestampMs = trafficSnap.timestampMs,
+                rxBytesPerSec = trafficSnap.rxBytesPerSec,
+                txBytesPerSec = trafficSnap.txBytesPerSec
+            )
+            _trafficWaveform.value = (_trafficWaveform.value + speedPoint).takeLast(60)
+
             val point = CurveDataPoint(
                 timestampMs = snapshot.timestampMs,
                 powerWatts = snapshot.powerWatts,
@@ -213,9 +239,6 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
             )
             _liveWaveform.value = (_liveWaveform.value + point).takeLast(60)
 
-            // Record into continuous full timeline every 3 seconds (up to 1200 points = 1 hour in-RAM)
-            // Reset buffer if there was a long background gap (>5 min) or a new charger plug-in event
-            // so stale/disconnected segments never compress into noisy spikes on the main chart.
             val now = snapshot.timestampMs
             val isLongGap = lastFullBufferAppendMs > 0L && (now - lastFullBufferAppendMs > 300_000L)
             val isNewPlugIn = lastFullBufferPlugged == false && snapshot.isPlugged
@@ -229,7 +252,6 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
                 lastFullBufferAppendMs = now
                 val currentFull = _foregroundFullCurve.value
                 _foregroundFullCurve.value = if (currentFull.size >= 1200) {
-                    // Downsample older half cleanly to retain complete history without unbounded growth
                     currentFull.filterIndexed { idx, _ -> idx % 2 == 0 } + point
                 } else {
                     currentFull + point
@@ -247,6 +269,9 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshKeepAliveStatus() {
         _statusRefreshTick.value += 1
         refreshShizukuStatus()
+        viewModelScope.launch(Dispatchers.IO) {
+            _cpeTraffic.value = trafficMonitor.sample(settings.value, forceRefreshHistory = true)
+        }
     }
 
     fun refreshShizukuStatus(message: String = _shizukuStatus.value.lastActionMessage) {
@@ -262,7 +287,20 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
     fun applyShizukuHardening() {
         viewModelScope.launch(Dispatchers.IO) {
             _shizukuStatus.value = ShizukuHelper.applyKeepAliveHardening(app)
+            _cpeTraffic.value = trafficMonitor.sample(settings.value, forceRefreshHistory = true)
             _statusRefreshTick.value += 1
+        }
+    }
+
+    fun grantOrOpenUsageStatsPermission() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val grantedByShizuku = ShizukuHelper.grantUsageStatsViaShizuku(app)
+            if (grantedByShizuku && CpeTrafficMonitor.hasUsageStatsPermission(app)) {
+                _shizukuStatus.value = ShizukuHelper.checkStatus(app, "已通过 Shizuku 自动授予流量统计权限")
+                _cpeTraffic.value = trafficMonitor.sample(settings.value, forceRefreshHistory = true)
+            } else {
+                CpeTrafficMonitor.openUsageAccessSettings(app)
+            }
         }
     }
 
@@ -328,6 +366,102 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setTargetChargeAlertPct(pct: Int) {
         viewModelScope.launch { settingsRepo.setTargetChargeAlertPct(pct) }
+    }
+
+    fun setCpeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setCpeEnabled(enabled)
+            if (enabled && !isServiceRunning.value) {
+                ChargingMonitorService.start(app, autoStopOnUnplug = false)
+            }
+            refreshKeepAliveStatus()
+        }
+    }
+
+    fun setCpeControlMode(mode: CpeControlMode) {
+        viewModelScope.launch { settingsRepo.setCpeControlMode(mode) }
+    }
+
+    fun setCpeThresholds(startBelowPct: Int, stopAtPct: Int) {
+        viewModelScope.launch { settingsRepo.setCpeThresholds(startBelowPct, stopAtPct) }
+    }
+
+    fun saveWebhookConfig(
+        turnOnUrl: String,
+        turnOffUrl: String,
+        method: WebhookHttpMethod,
+        authHeader: String,
+        bodyOn: String,
+        bodyOff: String
+    ) {
+        viewModelScope.launch {
+            settingsRepo.updateWebhookConfig(
+                turnOnUrl = turnOnUrl,
+                turnOffUrl = turnOffUrl,
+                method = method,
+                authHeader = authHeader,
+                bodyOn = bodyOn,
+                bodyOff = bodyOff
+            )
+        }
+    }
+
+    fun testWebhookNow(enableCharging: Boolean, onResult: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val latest = settingsRepo.getSnapshot()
+            val res = CpeChargeController.manualTriggerWebhook(enableCharging, latest)
+            val msg = res.fold(
+                onSuccess = { "Webhook 测试成功: $it" },
+                onFailure = { "Webhook 测试失败: ${it.message}" }
+            )
+            launch(Dispatchers.Main) { onResult(msg) }
+        }
+    }
+
+    fun setRootPreferNightChargingNode(preferNight: Boolean) {
+        viewModelScope.launch { settingsRepo.setRootPreferNightChargingNode(preferNight) }
+    }
+
+    fun testRootSwitchNow(enableCharging: Boolean, onResult: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val preferNight = settings.value.rootPreferNightChargingNode
+            val res = CpeChargeController.manualTriggerRootSwitch(enableCharging, preferNight)
+            val msg = res.fold(
+                onSuccess = { "内核控制成功: $it" },
+                onFailure = { "内核写入失败: ${it.message}" }
+            )
+            launch(Dispatchers.Main) { onResult(msg) }
+        }
+    }
+
+    fun setMonthlyDataPlanGb(planGb: Float) {
+        viewModelScope.launch {
+            settingsRepo.setMonthlyDataPlanGb(planGb)
+            _cpeTraffic.value = trafficMonitor.sample(settingsRepo.getSnapshot(), forceRefreshHistory = false)
+        }
+    }
+
+    fun setBillingCycleDay(day: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsRepo.setBillingCycleDay(day)
+            _cpeTraffic.value = trafficMonitor.sample(settingsRepo.getSnapshot(), forceRefreshHistory = true)
+        }
+    }
+
+    fun setTrafficAlertThresholdPct(pct: Int) {
+        viewModelScope.launch { settingsRepo.setTrafficAlertThresholdPct(pct) }
+    }
+
+    fun resetCpeTrafficSession() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val snap = _cpeTraffic.value
+            settingsRepo.resetCpeTrafficSessionBaseline(
+                rxBytes = snap.rawMobileRxBytes,
+                txBytes = snap.rawMobileTxBytes,
+                nowMs = System.currentTimeMillis()
+            )
+            _cpeTraffic.value = trafficMonitor.sample(settingsRepo.getSnapshot(), forceRefreshHistory = false)
+        }
     }
 
     fun resetCalibration() {

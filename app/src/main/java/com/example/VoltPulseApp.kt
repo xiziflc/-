@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import com.example.data.BatteryReader
 import com.example.data.ChargingRepository
+import com.example.data.CpeTrafficMonitor
 import com.example.data.DiagnosticLogger
 import com.example.data.SettingsRepository
 import com.example.data.db.VoltPulseDatabase
@@ -21,6 +22,7 @@ class VoltPulseApp : Application() {
     val chargingRepository: ChargingRepository by lazy { ChargingRepository(database.chargingDao()) }
     val settingsRepository: SettingsRepository by lazy { SettingsRepository(this) }
     val batteryReader: BatteryReader by lazy { BatteryReader(this) }
+    val cpeTrafficMonitor: CpeTrafficMonitor by lazy { CpeTrafficMonitor(this) }
 
     override fun onCreate() {
         super.onCreate()
