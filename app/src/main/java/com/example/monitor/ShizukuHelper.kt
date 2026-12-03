@@ -114,27 +114,62 @@ object ShizukuHelper {
             return checkStatus(context, "请先在弹窗中允许 Shizuku 授权")
         }
 
-        val commands = listOf(
+        val fixedCommands = listOf(
             "cmd deviceidle whitelist +$pkg",
-            "appops set $pkg RUN_IN_BACKGROUND allow",
-            "appops set $pkg RUN_ANY_IN_BACKGROUND allow",
-            "appops set $pkg WAKE_LOCK allow",
             "am set-standby-bucket $pkg active"
         )
+        val appOps = listOf(
+            "RUN_IN_BACKGROUND",
+            "RUN_ANY_IN_BACKGROUND",
+            "WAKE_LOCK"
+        )
 
-        val results = commands.map { cmd ->
+        var successCount = 0
+        val totalCount = fixedCommands.size + appOps.size
+        var appOpsRestrictedByShell = false
+
+        for (cmd in fixedCommands) {
             val res = execShell(cmd)
             DiagnosticLogger.log("SHIZUKU", "exec `$cmd` -> ${res.getOrElse { "ERR: ${it.message}" }.trim()}")
-            res.isSuccess
+            if (res.isSuccess) successCount++
         }
 
-        val msg = if (results.all { it }) {
-            "已完成 Doze 白名单、后台运行与活跃桶加固"
-        } else {
-            "部分加固命令未返回成功 (${results.count { it }}/${results.size})，详情见诊断日志"
+        for (op in appOps) {
+            val currentState = execShell("appops get $pkg $op").getOrDefault("")
+            if (isAppOpAllowed(currentState)) {
+                DiagnosticLogger.log("SHIZUKU", "appops $op already allowed")
+                successCount++
+                continue
+            }
+
+            val res = execShell("appops set $pkg $op allow")
+            if (res.isSuccess) {
+                DiagnosticLogger.log("SHIZUKU", "exec `appops set $pkg $op allow` -> ok")
+                successCount++
+            } else {
+                val errMsg = res.exceptionOrNull()?.message.orEmpty()
+                if (errMsg.contains("MANAGE_APP_OPS_MODES") || errMsg.contains("SecurityException")) {
+                    appOpsRestrictedByShell = true
+                    DiagnosticLogger.log("SHIZUKU", "appops set $op blocked (uid 2000 lacks MANAGE_APP_OPS_MODES)")
+                } else {
+                    DiagnosticLogger.log("SHIZUKU", "exec `appops set $pkg $op allow` -> ERR: ${errMsg.trim()}")
+                }
+            }
+        }
+
+        val msg = when {
+            successCount == totalCount ->
+                "已完成 Doze 白名单、后台运行与活跃桶加固"
+            appOpsRestrictedByShell ->
+                "Doze 白名单与活跃桶已加固；Android 17 限制 Shell 修改 AppOps，请在系统「耗电管理」开启允许完全后台行为"
+            else ->
+                "部分加固命令未返回成功 ($successCount/$totalCount)，详情见诊断日志"
         }
         return checkStatus(context, msg)
     }
+
+    internal fun isAppOpAllowed(appOpsOutput: String): Boolean =
+        appOpsOutput.contains("allow", ignoreCase = true)
 
     fun openShizukuApp(context: Context) {
         val launchIntent = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)

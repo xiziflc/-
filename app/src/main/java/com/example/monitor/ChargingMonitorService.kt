@@ -57,6 +57,8 @@ class ChargingMonitorService : Service() {
     private var tempSum = 0.0
     private var accumulatedMah = 0.0
     private var lastSampleTimeMs = 0L
+    private var lastSampleCurrentMa = 0f
+    private var lastSampleLevelPct = -1
     private var lastPersistedSampleTimeMs = 0L
     private var lastPersistedLevel = -1
     private var lastPersistedPower = -1f
@@ -65,14 +67,24 @@ class ChargingMonitorService : Service() {
     private var highTempAlertFired = false
     private var targetChargeAlertFired = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockAcquiredAtMs = 0L
+
+    private var lastNotificationTimeMs = 0L
+    private var lastNotifiedLevelPct = -1
+    private var lastNotifiedPlugged: Boolean? = null
+    private var lastNotifiedPowerWatts = -1f
 
     private var lastBatteryIntent: Intent? = null
+    private var lastBatteryIntentAtMs = 0L
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent == null) return
             when (intent.action) {
-                Intent.ACTION_BATTERY_CHANGED -> lastBatteryIntent = intent
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    lastBatteryIntent = intent
+                    lastBatteryIntentAtMs = System.currentTimeMillis()
+                }
                 Intent.ACTION_POWER_DISCONNECTED -> unpluggedSinceMs = System.currentTimeMillis()
                 Intent.ACTION_POWER_CONNECTED -> unpluggedSinceMs = null
             }
@@ -111,8 +123,13 @@ class ChargingMonitorService : Service() {
         autoStopOnUnplug = intent?.getBooleanExtra(EXTRA_AUTO_STOP_ON_UNPLUG, false) ?: false
 
         val app = application as VoltPulseApp
-        val initialSnapshot = app.batteryReader.readSnapshot(currentSettings, lastBatteryIntent)
+        val now = System.currentTimeMillis()
+        val initialSnapshot = app.batteryReader.readSnapshot(currentSettings, resolveFreshBatteryIntent(app, now))
         val notification = buildOngoingNotification(initialSnapshot)
+        lastNotificationTimeMs = now
+        lastNotifiedLevelPct = initialSnapshot.levelPct
+        lastNotifiedPlugged = initialSnapshot.isPlugged
+        lastNotifiedPowerWatts = initialSnapshot.powerWatts
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -138,23 +155,41 @@ class ChargingMonitorService : Service() {
         return START_STICKY
     }
 
-    private fun acquireWakeLockIfNeeded() {
+    private fun resolveFreshBatteryIntent(app: VoltPulseApp, now: Long): Intent? {
+        if (lastBatteryIntent == null ||
+            TelemetrySamplingPolicy.isBatteryIntentStale(lastBatteryIntentAtMs, lastSampleTimeMs, now)
+        ) {
+            app.batteryReader.readStickyBatteryIntent()?.let { fresh ->
+                lastBatteryIntent = fresh
+                lastBatteryIntentAtMs = now
+            }
+        }
+        return lastBatteryIntent
+    }
+
+    private fun acquireWakeLockIfNeeded(now: Long) {
         val wl = wakeLock ?: run {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoltPulse::ChargingTelemetryLock").apply {
                 setReferenceCounted(false)
             }.also { wakeLock = it }
         }
-        if (!wl.isHeld) {
+        val needsRenewal = !wl.isHeld || (now - wakeLockAcquiredAtMs >= WAKE_LOCK_RENEW_INTERVAL_MS)
+        if (needsRenewal) {
+            val wasHeld = wl.isHeld
             runCatching {
                 wl.acquire(WAKE_LOCK_TIMEOUT_MS)
-                DiagnosticLogger.log("WAKELOCK", "Acquired PARTIAL_WAKE_LOCK")
+                wakeLockAcquiredAtMs = now
+                if (!wasHeld) {
+                    DiagnosticLogger.log("WAKELOCK", "Acquired PARTIAL_WAKE_LOCK")
+                }
             }
         }
     }
 
     private fun releaseWakeLockIfHeld() {
         val wl = wakeLock ?: return
+        wakeLockAcquiredAtMs = 0L
         if (wl.isHeld) {
             runCatching {
                 wl.release()
@@ -170,10 +205,25 @@ class ChargingMonitorService : Service() {
 
             while (isActive) {
                 val now = System.currentTimeMillis()
-                val telemetry = app.batteryReader.readSnapshot(currentSettings, lastBatteryIntent)
+                val telemetry = app.batteryReader.readSnapshot(
+                    currentSettings,
+                    resolveFreshBatteryIntent(app, now)
+                )
                 _liveServiceTelemetry.value = telemetry
 
-                updateNotification(telemetry)
+                if (TelemetrySamplingPolicy.shouldUpdateOngoingNotification(
+                        lastNotifiedAtMs = lastNotificationTimeMs,
+                        nowMs = now,
+                        lastLevelPct = lastNotifiedLevelPct,
+                        currLevelPct = telemetry.levelPct,
+                        lastPlugged = lastNotifiedPlugged,
+                        currPlugged = telemetry.isPlugged,
+                        lastPowerWatts = lastNotifiedPowerWatts,
+                        currPowerWatts = telemetry.powerWatts
+                    )
+                ) {
+                    updateNotification(telemetry, now)
+                }
 
                 if (telemetry.isPlugged) {
                     unpluggedSinceMs = null
@@ -191,12 +241,12 @@ class ChargingMonitorService : Service() {
                             releaseWakeLockIfHeld()
                         } else if (activeSession != null) {
                             // Keep sampling during brief zero-power dips (e.g. handshake renegotiation)
-                            acquireWakeLockIfNeeded()
+                            acquireWakeLockIfNeeded(now)
                             recordChargingSample(app, telemetry, now)
                         }
                     } else {
                         idleZeroPowerSinceMs = null
-                        acquireWakeLockIfNeeded()
+                        acquireWakeLockIfNeeded(now)
                         recordChargingSample(app, telemetry, now)
                         checkSafetyAlerts(telemetry)
                     }
@@ -235,6 +285,8 @@ class ChargingMonitorService : Service() {
             tempSum = telemetry.temperatureC.toDouble()
             accumulatedMah = 0.0
             lastSampleTimeMs = now
+            lastSampleCurrentMa = telemetry.calibratedCurrentMa
+            lastSampleLevelPct = telemetry.levelPct
             lastPersistedSampleTimeMs = now
             lastPersistedLevel = telemetry.levelPct
             lastPersistedPower = telemetry.powerWatts
@@ -273,17 +325,26 @@ class ChargingMonitorService : Service() {
             return
         }
 
-        if (lastSampleTimeMs > 0L && now - lastSampleTimeMs >= 15_000L) {
+        val gapMs = if (lastSampleTimeMs > 0L) now - lastSampleTimeMs else 0L
+        if (gapMs >= 15_000L) {
+            val wlHeld = wakeLock?.isHeld == true
             DiagnosticLogger.log(
                 "SAMPLE_GAP",
-                "Session #${existing.id} gap=${(now - lastSampleTimeMs) / 1000}s, SOC=${telemetry.levelPct}%, P=${String.format(Locale.US, "%.1f", telemetry.powerWatts)}W"
+                "Session #${existing.id} gap=${gapMs / 1000}s, SOC=${telemetry.levelPct}%, P=${String.format(Locale.US, "%.1f", telemetry.powerWatts)}W, wlHeld=$wlHeld"
             )
         }
-        val dtHours = ((now - lastSampleTimeMs).coerceIn(0L, 30_000L)) / 3_600_000.0
-        if (telemetry.calibratedCurrentMa > 0f) {
-            accumulatedMah += telemetry.calibratedCurrentMa * dtHours
-        }
+        accumulatedMah += TelemetrySamplingPolicy.calculateMahIncrement(
+            prevTimeMs = lastSampleTimeMs,
+            nowMs = now,
+            prevCurrentMa = lastSampleCurrentMa,
+            currCurrentMa = telemetry.calibratedCurrentMa,
+            prevLevelPct = lastSampleLevelPct,
+            currLevelPct = telemetry.levelPct,
+            isPlugged = telemetry.isPlugged
+        )
         lastSampleTimeMs = now
+        lastSampleCurrentMa = telemetry.calibratedCurrentMa
+        lastSampleLevelPct = telemetry.levelPct
 
         val newCount = existing.sampleCount + 1
         powerSum += telemetry.powerWatts.toDouble()
@@ -361,7 +422,11 @@ class ChargingMonitorService : Service() {
         }
     }
 
-    private fun updateNotification(telemetry: BatteryTelemetry) {
+    private fun updateNotification(telemetry: BatteryTelemetry, now: Long) {
+        lastNotificationTimeMs = now
+        lastNotifiedLevelPct = telemetry.levelPct
+        lastNotifiedPlugged = telemetry.isPlugged
+        lastNotifiedPowerWatts = telemetry.powerWatts
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(telemetry))
     }
@@ -441,12 +506,16 @@ class ChargingMonitorService : Service() {
         runCatching { unregisterReceiver(batteryReceiver) }
         val app = application as VoltPulseApp
         val sessionToClose = activeSession
-        if (sessionToClose != null) {
-            CoroutineScope(Dispatchers.IO).launch {
+        val shouldRearmSentinel = currentSettings.autoStartOnCharge
+        CoroutineScope(Dispatchers.IO).launch {
+            if (sessionToClose != null) {
                 app.chargingRepository.finalizeOrDiscardSession(
                     sessionToClose,
                     System.currentTimeMillis()
                 )
+            }
+            if (shouldRearmSentinel) {
+                ChargingWorkScheduler.scheduleChargingSentinel(applicationContext)
             }
         }
         _isRunning.value = false
@@ -473,6 +542,7 @@ class ChargingMonitorService : Service() {
         private const val IDLE_CURRENT_THRESHOLD_MA = 120f
         private const val IDLE_COMPLETE_DELAY_MS = 3 * 60 * 1000L
         private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L
+        private const val WAKE_LOCK_RENEW_INTERVAL_MS = 30 * 60 * 1000L
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()

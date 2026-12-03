@@ -17,14 +17,14 @@ class BatteryReader(private val context: Context) {
 
     private val cachedDesignCapacityMah: Int? by lazy { readDesignCapacityViaPowerProfile() }
 
+    fun readStickyBatteryIntent(): Intent? =
+        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+
     fun readSnapshot(
         settings: CalibrationSettings,
         batteryIntent: Intent? = null
     ): BatteryTelemetry {
-        val intent = batteryIntent ?: context.registerReceiver(
-            null,
-            IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-        )
+        val intent = batteryIntent ?: readStickyBatteryIntent()
 
         val levelRaw = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scaleRaw = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100

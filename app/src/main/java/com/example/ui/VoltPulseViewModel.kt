@@ -21,6 +21,7 @@ import com.example.monitor.KeepAliveHelper
 import com.example.monitor.KeepAliveStatus
 import com.example.monitor.ShizukuHelper
 import com.example.monitor.ShizukuStatus
+import com.example.monitor.TelemetrySamplingPolicy
 import com.example.ui.components.CurveDataPoint
 import rikka.shizuku.Shizuku
 import kotlinx.coroutines.Dispatchers
@@ -159,6 +160,7 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
     )
 
     private var latestBatteryIntent: Intent? = null
+    private var latestBatteryIntentAtMs: Long = 0L
     private var lastFullBufferAppendMs = 0L
     private var lastFullBufferPlugged: Boolean? = null
 
@@ -166,6 +168,7 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_BATTERY_CHANGED) {
                 latestBatteryIntent = intent
+                latestBatteryIntentAtMs = System.currentTimeMillis()
                 viewModelScope.launch(Dispatchers.IO) {
                     refreshTelemetryOnce(appendWaveform = false)
                 }
@@ -199,6 +202,11 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun refreshTelemetryOnce(appendWaveform: Boolean) {
         val currentSettings = settings.value
+        val nowMs = System.currentTimeMillis()
+        if (TelemetrySamplingPolicy.isBatteryIntentStale(latestBatteryIntentAtMs, 0L, nowMs)) {
+            latestBatteryIntent = batteryReader.readStickyBatteryIntent()
+            latestBatteryIntentAtMs = nowMs
+        }
         val snapshot = batteryReader.readSnapshot(currentSettings, latestBatteryIntent)
         _telemetry.value = snapshot
 
