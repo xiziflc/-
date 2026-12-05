@@ -1,5 +1,6 @@
 package com.example.monitor
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -34,6 +35,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -68,6 +71,8 @@ class ChargingMonitorService : Service() {
     private var targetChargeAlertFired = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var wakeLockAcquiredAtMs = 0L
+    private var heartbeatModeLogged = false
+    private val sampleMutex = Mutex()
 
     private var lastNotificationTimeMs = 0L
     private var lastNotifiedLevelPct = -1
@@ -118,6 +123,32 @@ class ChargingMonitorService : Service() {
         if (intent?.action == ACTION_STOP) {
             finalizeAndStop()
             return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_HEARTBEAT) {
+            val app = application as VoltPulseApp
+            val now = System.currentTimeMillis()
+            acquireWakeLockIfNeeded(now)
+            serviceScope.launch {
+                sampleMutex.withLock {
+                    if (activeSession != null && now - lastSampleTimeMs >= SAMPLE_INTERVAL_MS) {
+                        val telemetry = app.batteryReader.readSnapshot(
+                            currentSettings,
+                            resolveFreshBatteryIntent(app, now)
+                        )
+                        _liveServiceTelemetry.value = telemetry
+                        if (telemetry.isPlugged) {
+                            recordChargingSample(app, telemetry, now)
+                            scheduleHeartbeatAlarm(now)
+                        } else {
+                            cancelHeartbeatAlarm()
+                        }
+                    } else if (activeSession != null) {
+                        scheduleHeartbeatAlarm(now)
+                    }
+                }
+            }
+            return if (samplingJob?.isActive == true) START_STICKY else START_NOT_STICKY
         }
 
         autoStopOnUnplug = intent?.getBooleanExtra(EXTRA_AUTO_STOP_ON_UNPLUG, false) ?: false
@@ -225,46 +256,52 @@ class ChargingMonitorService : Service() {
                     updateNotification(telemetry, now)
                 }
 
-                if (telemetry.isPlugged) {
-                    unpluggedSinceMs = null
-                    val isIdleZero = telemetry.powerWatts < IDLE_POWER_THRESHOLD_W &&
-                        abs(telemetry.calibratedCurrentMa) < IDLE_CURRENT_THRESHOLD_MA
+                sampleMutex.withLock {
+                    if (telemetry.isPlugged) {
+                        unpluggedSinceMs = null
+                        val isIdleZero = telemetry.powerWatts < IDLE_POWER_THRESHOLD_W &&
+                            abs(telemetry.calibratedCurrentMa) < IDLE_CURRENT_THRESHOLD_MA
 
-                    if (isIdleZero) {
-                        val idleStart = idleZeroPowerSinceMs ?: now.also { idleZeroPowerSinceMs = it }
-                        if (activeSession != null && now - idleStart >= IDLE_COMPLETE_DELAY_MS) {
-                            DiagnosticLogger.log(
-                                "SESSION",
-                                "Auto-completing session #${activeSession?.id} due to idle 0W for ${(now - idleStart) / 1000}s (SOC=${telemetry.levelPct}%)"
-                            )
-                            completeActiveSession(app, now)
-                            releaseWakeLockIfHeld()
-                        } else if (activeSession != null) {
-                            // Keep sampling during brief zero-power dips (e.g. handshake renegotiation)
+                        if (isIdleZero) {
+                            val idleStart = idleZeroPowerSinceMs ?: now.also { idleZeroPowerSinceMs = it }
+                            if (activeSession != null && now - idleStart >= IDLE_COMPLETE_DELAY_MS) {
+                                DiagnosticLogger.log(
+                                    "SESSION",
+                                    "Auto-completing session #${activeSession?.id} due to idle 0W for ${(now - idleStart) / 1000}s (SOC=${telemetry.levelPct}%)"
+                                )
+                                completeActiveSession(app, now)
+                                cancelHeartbeatAlarm()
+                                releaseWakeLockIfHeld()
+                            } else if (activeSession != null) {
+                                // Keep sampling during brief zero-power dips (e.g. handshake renegotiation)
+                                acquireWakeLockIfNeeded(now)
+                                recordChargingSample(app, telemetry, now)
+                                scheduleHeartbeatAlarm(now)
+                            }
+                        } else {
+                            idleZeroPowerSinceMs = null
                             acquireWakeLockIfNeeded(now)
                             recordChargingSample(app, telemetry, now)
+                            scheduleHeartbeatAlarm(now)
+                            checkSafetyAlerts(telemetry)
                         }
                     } else {
                         idleZeroPowerSinceMs = null
-                        acquireWakeLockIfNeeded(now)
-                        recordChargingSample(app, telemetry, now)
-                        checkSafetyAlerts(telemetry)
-                    }
-                } else {
-                    idleZeroPowerSinceMs = null
-                    releaseWakeLockIfHeld()
-                    if (activeSession != null) {
-                        DiagnosticLogger.log("SESSION", "Unplugged -> completing session #${activeSession?.id}")
-                        completeActiveSession(app, now)
-                    }
-                    if (autoStopOnUnplug) {
-                        val disconnectedAt = unpluggedSinceMs ?: now.also { unpluggedSinceMs = it }
-                        if (now - disconnectedAt >= AUTO_STOP_DELAY_MS) {
-                            if (currentSettings.autoStartOnCharge) {
-                                ChargingWorkScheduler.scheduleChargingSentinel(applicationContext)
+                        cancelHeartbeatAlarm()
+                        releaseWakeLockIfHeld()
+                        if (activeSession != null) {
+                            DiagnosticLogger.log("SESSION", "Unplugged -> completing session #${activeSession?.id}")
+                            completeActiveSession(app, now)
+                        }
+                        if (autoStopOnUnplug) {
+                            val disconnectedAt = unpluggedSinceMs ?: now.also { unpluggedSinceMs = it }
+                            if (now - disconnectedAt >= AUTO_STOP_DELAY_MS) {
+                                if (currentSettings.autoStartOnCharge) {
+                                    ChargingWorkScheduler.scheduleChargingSentinel(applicationContext)
+                                }
+                                stopSelf()
+                                break
                             }
-                            stopSelf()
-                            break
                         }
                     }
                 }
@@ -500,7 +537,56 @@ class ChargingMonitorService : Service() {
         }
     }
 
+    private fun buildHeartbeatPendingIntent(): PendingIntent {
+        val intent = Intent(this, ChargingMonitorService::class.java).apply {
+            action = ACTION_HEARTBEAT
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                this,
+                5,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                5,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+    }
+
+    private fun scheduleHeartbeatAlarm(now: Long) {
+        val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val triggerAt = now + HEARTBEAT_INTERVAL_MS
+        val pi = buildHeartbeatPendingIntent()
+        runCatching {
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+            if (canExact) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
+            if (!heartbeatModeLogged) {
+                heartbeatModeLogged = true
+                DiagnosticLogger.log(
+                    "HEARTBEAT",
+                    "Armed RTC_WAKEUP heartbeat (${HEARTBEAT_INTERVAL_MS / 1000}s, exact=$canExact)"
+                )
+            }
+        }
+    }
+
+    private fun cancelHeartbeatAlarm() {
+        heartbeatModeLogged = false
+        val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        runCatching { am.cancel(buildHeartbeatPendingIntent()) }
+    }
+
     override fun onDestroy() {
+        cancelHeartbeatAlarm()
         releaseWakeLockIfHeld()
         DiagnosticLogger.log("SERVICE", "ChargingMonitorService onDestroy")
         runCatching { unregisterReceiver(batteryReceiver) }
@@ -530,12 +616,14 @@ class ChargingMonitorService : Service() {
         const val CHANNEL_ALERT_ID = "voltpulse_alert_channel"
         const val ACTION_START = "com.example.voltpulse.ACTION_START"
         const val ACTION_STOP = "com.example.voltpulse.ACTION_STOP"
+        const val ACTION_HEARTBEAT = "com.example.voltpulse.ACTION_HEARTBEAT"
         const val EXTRA_AUTO_STOP_ON_UNPLUG = "extra_auto_stop_on_unplug"
 
         private const val NOTIFICATION_ID_ONGOING = 4096
         private const val NOTIFICATION_ID_TEMP_ALERT = 4097
         private const val NOTIFICATION_ID_TARGET_ALERT = 4098
         private const val SAMPLE_INTERVAL_MS = 2000L
+        private const val HEARTBEAT_INTERVAL_MS = 30_000L
         private const val PERSIST_POINT_INTERVAL_MS = 5000L
         private const val AUTO_STOP_DELAY_MS = 6000L
         private const val IDLE_POWER_THRESHOLD_W = 1.0f

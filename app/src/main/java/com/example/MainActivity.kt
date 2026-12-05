@@ -444,6 +444,7 @@ private fun SentinelTabHost(
         onToggleService = viewModel::toggleMonitorService,
         onRequestNotificationPermission = onRequestNotifications,
         onOpenBatteryOptimization = { KeepAliveHelper.openBatteryOptimizationSettings(context) },
+        onOpenExactAlarmSettings = { KeepAliveHelper.openExactAlarmSettings(context) },
         onOpenOemAutoStart = { KeepAliveHelper.openOemAutoStartOrAppInfo(context) },
         onOpenShizukuApp = { ShizukuHelper.openShizukuApp(context) },
         onDownloadShizuku = { ShizukuHelper.openShizukuDownload(context) },

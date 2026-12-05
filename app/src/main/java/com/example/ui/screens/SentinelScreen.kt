@@ -62,6 +62,7 @@ fun SentinelScreen(
     onToggleService: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenBatteryOptimization: () -> Unit,
+    onOpenExactAlarmSettings: () -> Unit,
     onOpenOemAutoStart: () -> Unit,
     onOpenShizukuApp: () -> Unit,
     onDownloadShizuku: () -> Unit,
@@ -186,8 +187,13 @@ fun SentinelScreen(
                                 trackColor = cyber.gridLine
                             )
 
+                            val versionSuffix = if (keepAliveStatus.appVersionLabel.isNotBlank()) {
+                                "VoltPulse ${keepAliveStatus.appVersionLabel} · "
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "${keepAliveStatus.androidVersion} · ${keepAliveStatus.manufacturerName} ${keepAliveStatus.deviceModel}",
+                                text = "$versionSuffix${keepAliveStatus.androidVersion} · ${keepAliveStatus.manufacturerName} ${keepAliveStatus.deviceModel}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -434,6 +440,15 @@ fun SentinelScreen(
                         actionText = if (keepAliveStatus.ignoringBatteryOptimizations) "已加入白名单" else "去设置无限制",
                         onAction = onOpenBatteryOptimization,
                         testTag = "sentinel_battery_opt_button"
+                    )
+
+                    KeepAliveActionCard(
+                        title = "精确闹钟唤醒心跳（30s 兜底）",
+                        description = "充电期间每 30 秒通过系统 RTC_WAKEUP 闹钟唤醒采样，对抗 ColorOS/HyperOS 息屏冻结与 WakeLock 代理挂起。",
+                        passed = keepAliveStatus.exactAlarmAllowed,
+                        actionText = if (keepAliveStatus.exactAlarmAllowed) "已授权精确闹钟" else "去授权闹钟",
+                        onAction = onOpenExactAlarmSettings,
+                        testTag = "sentinel_exact_alarm_button"
                     )
                 }
             }

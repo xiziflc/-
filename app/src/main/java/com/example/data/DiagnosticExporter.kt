@@ -32,6 +32,7 @@ object DiagnosticExporter {
     ): String = buildString {
         val nowStr = isoFormat.format(Date())
         appendLine("# VoltPulse 充电断点诊断报告")
+        appendLine("- 应用版本: ${keepAliveStatus.appVersionLabel.ifBlank { "未知" }}")
         appendLine("- 导出时间: $nowStr")
         appendLine("- 设备: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
         appendLine("- 系统: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
@@ -80,6 +81,7 @@ object DiagnosticExporter {
         displayInfo: String
     ): String = buildString {
         appendLine("# VoltPulse 全局运行诊断报告")
+        appendLine("- 应用版本: ${keepAliveStatus.appVersionLabel.ifBlank { "未知" }}")
         appendLine("- 导出时间: ${isoFormat.format(Date())}")
         appendLine("- 设备: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
         appendLine("- 系统: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
@@ -110,6 +112,7 @@ object DiagnosticExporter {
         appendLine("- 保活就绪度: ${keepAliveStatus.readinessScore}%")
         appendLine("- 通知权限: ${keepAliveStatus.notificationsEnabled}")
         appendLine("- 系统电池优化白名单: ${keepAliveStatus.ignoringBatteryOptimizations}")
+        appendLine("- 精确闹钟心跳权限: ${keepAliveStatus.exactAlarmAllowed}")
         appendLine("- WorkManager 哨兵: ${keepAliveStatus.sentinelWorkArmed}")
         appendLine("- 前台服务运行中: ${keepAliveStatus.foregroundServiceActive}")
         appendLine("- Shizuku 安装: ${shizukuStatus.isInstalled} | 服务运行: ${shizukuStatus.isBinderAlive} | 已授权: ${shizukuStatus.isPermissionGranted}")

@@ -2,6 +2,7 @@ package com.example.monitor
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -16,8 +17,10 @@ import androidx.core.content.ContextCompat
 data class KeepAliveStatus(
     val notificationsEnabled: Boolean = false,
     val ignoringBatteryOptimizations: Boolean = false,
+    val exactAlarmAllowed: Boolean = false,
     val sentinelWorkArmed: Boolean = false,
     val foregroundServiceActive: Boolean = false,
+    val appVersionLabel: String = "",
     val manufacturerName: String = Build.MANUFACTURER.orEmpty(),
     val deviceModel: String = Build.MODEL.orEmpty(),
     val androidVersion: String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
@@ -25,9 +28,10 @@ data class KeepAliveStatus(
     val readinessScore: Int
         get() {
             var score = 0
-            if (notificationsEnabled) score += 35
-            if (ignoringBatteryOptimizations) score += 35
-            if (sentinelWorkArmed) score += 20
+            if (notificationsEnabled) score += 30
+            if (ignoringBatteryOptimizations) score += 30
+            if (exactAlarmAllowed) score += 15
+            if (sentinelWorkArmed) score += 15
             if (foregroundServiceActive) score += 10
             return score.coerceAtMost(100)
         }
@@ -116,12 +120,53 @@ object KeepAliveHelper {
         val notifEnabled = notifPermissionGranted &&
             NotificationManagerCompat.from(context).areNotificationsEnabled()
 
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val exactAlarmAllowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { am.canScheduleExactAlarms() }.getOrDefault(false)
+        } else {
+            true
+        }
+
+        val versionLabel = runCatching {
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pkgInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.versionCode.toLong()
+            }
+            "v${pkgInfo.versionName ?: "?"} ($code)"
+        }.getOrDefault("")
+
         return KeepAliveStatus(
             notificationsEnabled = notifEnabled,
             ignoringBatteryOptimizations = ignoringOpt,
+            exactAlarmAllowed = exactAlarmAllowed,
             sentinelWorkArmed = sentinelArmed,
-            foregroundServiceActive = serviceRunning
+            foregroundServiceActive = serviceRunning,
+            appVersionLabel = versionLabel
         )
+    }
+
+    fun openExactAlarmSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(intent) }
+                .onFailure { openAppDetailsSettings(context) }
+        } else {
+            openAppDetailsSettings(context)
+        }
     }
 
     @SuppressLint("BatteryLife")
