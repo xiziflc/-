@@ -10,9 +10,11 @@ object TelemetrySamplingPolicy {
 
     const val DEFAULT_STALE_INTENT_MS = 10_000L
     const val NOTIFICATION_UPDATE_INTERVAL_MS = 10_000L
+    const val SCREEN_OFF_NOTIFICATION_INTERVAL_MS = 60_000L
     const val NOTIFICATION_POWER_DELTA_W = 3.0f
     const val NORMAL_INTEGRATION_STEP_MS = 30_000L
     const val MAX_COMPENSATED_GAP_MS = 4 * 60 * 60 * 1000L
+    const val HEARTBEAT_RESCHEDULE_LEAD_MS = 2_000L
 
     /**
      * Returns true when a cached ACTION_BATTERY_CHANGED intent may be stale
@@ -56,8 +58,9 @@ object TelemetrySamplingPolicy {
     }
 
     /**
-     * Throttles ongoing notification updates to avoid SystemUI binder churn every 2s,
-     * while updating immediately on SOC%, plug state, or significant power changes.
+     * Throttles ongoing notification updates to avoid SystemUI binder churn every 2s.
+     * While screen is off/non-interactive, extends interval to 60s and suppresses minor
+     * wattage updates to avoid triggering OEM abnormal background power killers (e.g. ColorOS Athena).
      */
     fun shouldUpdateOngoingNotification(
         lastNotifiedAtMs: Long,
@@ -67,13 +70,33 @@ object TelemetrySamplingPolicy {
         lastPlugged: Boolean?,
         currPlugged: Boolean,
         lastPowerWatts: Float,
-        currPowerWatts: Float
+        currPowerWatts: Float,
+        isInteractive: Boolean = true
     ): Boolean {
         if (lastNotifiedAtMs <= 0L) return true
-        if (nowMs - lastNotifiedAtMs >= NOTIFICATION_UPDATE_INTERVAL_MS) return true
         if (currLevelPct != lastLevelPct) return true
         if (lastPlugged != currPlugged) return true
-        if (abs(currPowerWatts - lastPowerWatts) >= NOTIFICATION_POWER_DELTA_W) return true
+        val intervalMs = if (isInteractive) {
+            NOTIFICATION_UPDATE_INTERVAL_MS
+        } else {
+            SCREEN_OFF_NOTIFICATION_INTERVAL_MS
+        }
+        if (nowMs - lastNotifiedAtMs >= intervalMs) return true
+        if (isInteractive && abs(currPowerWatts - lastPowerWatts) >= NOTIFICATION_POWER_DELTA_W) return true
         return false
+    }
+
+    /**
+     * Avoids re-scheduling AlarmManager on every 2s coroutine tick (30 binder calls/min),
+     * re-arming only when not yet scheduled, forced after a heartbeat wakeup, or within
+     * [HEARTBEAT_RESCHEDULE_LEAD_MS] of the pending trigger deadline.
+     */
+    fun shouldScheduleNextHeartbeat(
+        nowMs: Long,
+        nextHeartbeatAtMs: Long,
+        force: Boolean = false
+    ): Boolean {
+        if (force || nextHeartbeatAtMs <= 0L) return true
+        return nowMs >= nextHeartbeatAtMs - HEARTBEAT_RESCHEDULE_LEAD_MS
     }
 }

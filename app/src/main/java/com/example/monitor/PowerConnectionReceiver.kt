@@ -4,24 +4,40 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.example.VoltPulseApp
+import com.example.data.CalibrationSettings
+import com.example.data.DiagnosticLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * Re-arms the WorkManager charging sentinel automatically after device reboot or app update.
+ * Re-arms the WorkManager charging sentinel and immediately starts [ChargingMonitorService]
+ * when connected to power on boot, package update, or power-connected broadcast.
  */
 class PowerConnectionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
-        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+        if (action == Intent.ACTION_POWER_CONNECTED ||
+            action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_MY_PACKAGE_REPLACED
+        ) {
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    val app = context.applicationContext as? VoltPulseApp
-                    val enabled = app?.settingsRepository?.getSnapshot()?.autoStartOnCharge ?: true
-                    if (enabled) {
-                        ChargingWorkScheduler.scheduleChargingSentinel(context.applicationContext)
+                    val appContext = context.applicationContext
+                    val app = appContext as? VoltPulseApp
+                    val settings = app?.settingsRepository?.getSnapshot() ?: CalibrationSettings()
+                    if (settings.autoStartOnCharge) {
+                        val isPlugged = action == Intent.ACTION_POWER_CONNECTED ||
+                            (app?.batteryReader?.readSnapshot(settings)?.isPlugged == true)
+                        if (isPlugged && !ChargingMonitorService.isRunning.value) {
+                            DiagnosticLogger.log("RECEIVER", "Triggering service from $action")
+                            ChargingMonitorService.start(
+                                context = appContext,
+                                autoStopOnUnplug = true
+                            )
+                        }
+                        ChargingWorkScheduler.scheduleChargingSentinel(appContext)
                     }
                 } finally {
                     pending.finish()

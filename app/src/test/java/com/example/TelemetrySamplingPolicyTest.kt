@@ -109,6 +109,56 @@ class TelemetrySamplingPolicyTest {
                 currPowerWatts = 25.0f
             )
         )
+        // Screen off suppresses 10s cadence and wattage jumps, updating only at 60s or SOC/plug change
+        assertFalse(
+            TelemetrySamplingPolicy.shouldUpdateOngoingNotification(
+                lastNotifiedAtMs = now - 15_000L,
+                nowMs = now,
+                lastLevelPct = 50,
+                currLevelPct = 50,
+                lastPlugged = true,
+                currPlugged = true,
+                lastPowerWatts = 38.0f,
+                currPowerWatts = 20.0f,
+                isInteractive = false
+            )
+        )
+        assertTrue(
+            TelemetrySamplingPolicy.shouldUpdateOngoingNotification(
+                lastNotifiedAtMs = now - 60_000L,
+                nowMs = now,
+                lastLevelPct = 50,
+                currLevelPct = 50,
+                lastPlugged = true,
+                currPlugged = true,
+                lastPowerWatts = 38.0f,
+                currPowerWatts = 38.0f,
+                isInteractive = false
+            )
+        )
+        assertTrue(
+            TelemetrySamplingPolicy.shouldUpdateOngoingNotification(
+                lastNotifiedAtMs = now - 6_000L,
+                nowMs = now,
+                lastLevelPct = 50,
+                currLevelPct = 51,
+                lastPlugged = true,
+                currPlugged = true,
+                lastPowerWatts = 38.0f,
+                currPowerWatts = 38.0f,
+                isInteractive = false
+            )
+        )
+    }
+
+    @Test
+    fun `heartbeat alarm avoids re-arming every 2s until near deadline or forced`() {
+        val now = 200_000L
+        assertTrue(TelemetrySamplingPolicy.shouldScheduleNextHeartbeat(now, 0L))
+        assertFalse(TelemetrySamplingPolicy.shouldScheduleNextHeartbeat(now + 2_000L, now + 12_000L))
+        assertFalse(TelemetrySamplingPolicy.shouldScheduleNextHeartbeat(now + 8_000L, now + 12_000L))
+        assertTrue(TelemetrySamplingPolicy.shouldScheduleNextHeartbeat(now + 10_000L, now + 12_000L))
+        assertTrue(TelemetrySamplingPolicy.shouldScheduleNextHeartbeat(now + 4_000L, now + 12_000L, force = true))
     }
 
     @Test

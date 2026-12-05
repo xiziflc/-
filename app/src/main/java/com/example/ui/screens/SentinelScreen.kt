@@ -443,8 +443,8 @@ fun SentinelScreen(
                     )
 
                     KeepAliveActionCard(
-                        title = "精确闹钟唤醒心跳（30s 兜底）",
-                        description = "充电期间每 30 秒通过系统 RTC_WAKEUP 闹钟唤醒采样，对抗 ColorOS/HyperOS 息屏冻结与 WakeLock 代理挂起。",
+                        title = "精确闹钟唤醒心跳（12s AlarmClock 穿透）",
+                        description = "充电期间每 12 秒通过系统零窗口 AlarmClock 闹钟穿透 ColorOS Hans / HyperOS 息屏冻结与 WakeLock 代理挂起。",
                         passed = keepAliveStatus.exactAlarmAllowed,
                         actionText = if (keepAliveStatus.exactAlarmAllowed) "已授权精确闹钟" else "去授权闹钟",
                         onAction = onOpenExactAlarmSettings,

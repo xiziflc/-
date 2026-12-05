@@ -43,7 +43,7 @@ class ChargingTriggerWorker(
 object ChargingWorkScheduler {
     private const val UNIQUE_SENTINEL_WORK = "voltpulse_charging_trigger_sentinel"
 
-    fun scheduleChargingSentinel(context: Context) {
+    fun scheduleChargingSentinel(context: Context, replaceExisting: Boolean = false) {
         val constraints = Constraints.Builder()
             .setRequiresCharging(true)
             .build()
@@ -53,9 +53,10 @@ object ChargingWorkScheduler {
             .addTag(UNIQUE_SENTINEL_WORK)
             .build()
 
+        val policy = if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
         WorkManager.getInstance(context).enqueueUniqueWork(
             UNIQUE_SENTINEL_WORK,
-            ExistingWorkPolicy.KEEP,
+            policy,
             request
         )
     }

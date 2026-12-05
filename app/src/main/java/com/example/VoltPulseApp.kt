@@ -34,6 +34,14 @@ class VoltPulseApp : Application() {
             }
             val settings = settingsRepository.getSnapshot()
             if (settings.autoStartOnCharge) {
+                val snapshot = batteryReader.readSnapshot(settings)
+                if (snapshot.isPlugged && !ChargingMonitorService.isRunning.value) {
+                    DiagnosticLogger.log("APP", "Plugged at startup -> starting ChargingMonitorService")
+                    ChargingMonitorService.start(
+                        context = this@VoltPulseApp,
+                        autoStopOnUnplug = true
+                    )
+                }
                 ChargingWorkScheduler.scheduleChargingSentinel(this@VoltPulseApp)
             }
         }
