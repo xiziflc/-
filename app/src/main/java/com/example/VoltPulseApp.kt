@@ -40,7 +40,10 @@ class VoltPulseApp : Application() {
                 val lastTickAgeMs = RuntimeStateStore.lastTickAgeMs(this@VoltPulseApp)
                 val samplingStale = lastTickAgeMs == null ||
                     lastTickAgeMs >= TelemetrySamplingPolicy.WORKER_STALE_SAMPLE_MS
-                if (snapshot.isPlugged && (!ChargingMonitorService.isRunning.value || samplingStale)) {
+                if (snapshot.isPlugged &&
+                    !RuntimeStateStore.isUserStopped(this@VoltPulseApp) &&
+                    (!ChargingMonitorService.isRunning.value || samplingStale)
+                ) {
                     DiagnosticLogger.log("APP", "Plugged at startup -> starting ChargingMonitorService")
                     ChargingMonitorService.start(
                         context = this@VoltPulseApp,

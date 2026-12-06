@@ -35,6 +35,10 @@ class ChargingTriggerWorker(
             DiagnosticLogger.log("WORKER", "Auto-start disabled; sentinel skipped")
             return Result.success()
         }
+        if (RuntimeStateStore.isUserStopped(app)) {
+            DiagnosticLogger.log("WORKER", "User stopped monitoring explicitly; sentinel skipped")
+            return Result.success()
+        }
 
         val snapshot = app.batteryReader.readSnapshot(settings)
         val runningFlag = ChargingMonitorService.isRunning.value

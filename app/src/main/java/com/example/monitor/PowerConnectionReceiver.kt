@@ -26,6 +26,7 @@ class PowerConnectionReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val appContext = context.applicationContext
+                    RuntimeStateStore.clearUserStopped(appContext)
                     val app = appContext as? VoltPulseApp
                     val settings = app?.settingsRepository?.getSnapshot() ?: CalibrationSettings()
                     if (settings.autoStartOnCharge) {

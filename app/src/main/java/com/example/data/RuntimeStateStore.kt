@@ -15,6 +15,7 @@ object RuntimeStateStore {
     private const val PREFS_NAME = "voltpulse_runtime"
     private const val KEY_LAST_TICK_ELAPSED_MS = "last_tick_elapsed_ms"
     private const val KEY_LAST_TICK_WALL_MS = "last_tick_wall_ms"
+    private const val KEY_USER_STOPPED = "user_stopped"
 
     fun markSamplingTick(context: Context, wallTimeMs: Long = System.currentTimeMillis()) {
         context.applicationContext
@@ -42,6 +43,22 @@ object RuntimeStateStore {
     fun clear(context: Context) {
         prefs(context).edit().clear().apply()
     }
+
+    /** Marks an explicit "Stop monitoring" tap so the sentinel does not resurrect it. */
+    fun markUserStopped(context: Context) {
+        prefs(context).edit()
+            .putBoolean(KEY_USER_STOPPED, true)
+            .remove(KEY_LAST_TICK_ELAPSED_MS)
+            .remove(KEY_LAST_TICK_WALL_MS)
+            .apply()
+    }
+
+    fun clearUserStopped(context: Context) {
+        prefs(context).edit().putBoolean(KEY_USER_STOPPED, false).apply()
+    }
+
+    fun isUserStopped(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_USER_STOPPED, false)
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

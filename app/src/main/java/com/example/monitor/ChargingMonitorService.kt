@@ -98,7 +98,10 @@ class ChargingMonitorService : Service() {
                     lastBatteryIntent = intent
                     lastBatteryIntentAtMs = System.currentTimeMillis()
                 }
-                Intent.ACTION_POWER_DISCONNECTED -> unpluggedSinceMs = System.currentTimeMillis()
+                Intent.ACTION_POWER_DISCONNECTED -> {
+                    unpluggedSinceMs = System.currentTimeMillis()
+                    RuntimeStateStore.clearUserStopped(applicationContext)
+                }
                 Intent.ACTION_POWER_CONNECTED -> unpluggedSinceMs = null
                 Intent.ACTION_SCREEN_ON -> isScreenInteractive = true
                 Intent.ACTION_SCREEN_OFF -> isScreenInteractive = false
@@ -135,9 +138,13 @@ class ChargingMonitorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            RuntimeStateStore.clear(this)
+            RuntimeStateStore.markUserStopped(this)
             finalizeAndStop()
             return START_NOT_STICKY
+        }
+
+        if (intent?.action != ACTION_HEARTBEAT) {
+            RuntimeStateStore.clearUserStopped(this)
         }
 
         val app = application as VoltPulseApp
