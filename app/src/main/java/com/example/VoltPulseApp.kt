@@ -4,10 +4,12 @@ import android.app.Application
 import com.example.data.BatteryReader
 import com.example.data.ChargingRepository
 import com.example.data.DiagnosticLogger
+import com.example.data.RuntimeStateStore
 import com.example.data.SettingsRepository
 import com.example.data.db.VoltPulseDatabase
 import com.example.monitor.ChargingMonitorService
 import com.example.monitor.ChargingWorkScheduler
+import com.example.monitor.TelemetrySamplingPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,7 +37,10 @@ class VoltPulseApp : Application() {
             val settings = settingsRepository.getSnapshot()
             if (settings.autoStartOnCharge) {
                 val snapshot = batteryReader.readSnapshot(settings)
-                if (snapshot.isPlugged && !ChargingMonitorService.isRunning.value) {
+                val lastTickAgeMs = RuntimeStateStore.lastTickAgeMs(this@VoltPulseApp)
+                val samplingStale = lastTickAgeMs == null ||
+                    lastTickAgeMs >= TelemetrySamplingPolicy.WORKER_STALE_SAMPLE_MS
+                if (snapshot.isPlugged && (!ChargingMonitorService.isRunning.value || samplingStale)) {
                     DiagnosticLogger.log("APP", "Plugged at startup -> starting ChargingMonitorService")
                     ChargingMonitorService.start(
                         context = this@VoltPulseApp,

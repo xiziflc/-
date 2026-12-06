@@ -9,12 +9,29 @@ import kotlin.math.abs
 object TelemetrySamplingPolicy {
 
     const val DEFAULT_STALE_INTENT_MS = 10_000L
+    const val SAMPLING_STALL_THRESHOLD_MS = 45_000L
+    const val WORKER_STALE_SAMPLE_MS = 90_000L
     const val NOTIFICATION_UPDATE_INTERVAL_MS = 10_000L
     const val SCREEN_OFF_NOTIFICATION_INTERVAL_MS = 60_000L
     const val NOTIFICATION_POWER_DELTA_W = 3.0f
     const val NORMAL_INTEGRATION_STEP_MS = 30_000L
     const val MAX_COMPENSATED_GAP_MS = 4 * 60 * 60 * 1000L
     const val HEARTBEAT_RESCHEDULE_LEAD_MS = 2_000L
+
+    /**
+     * True when the sampling loop has not produced a tick recently enough.
+     * A missing/zero timestamp (fresh process, never ticked) and a negative
+     * elapsed delta (elapsedRealtime rebooted) both count as stalled.
+     */
+    fun isSamplingStalled(
+        lastTickElapsedMs: Long,
+        nowElapsedMs: Long,
+        thresholdMs: Long = SAMPLING_STALL_THRESHOLD_MS
+    ): Boolean {
+        if (lastTickElapsedMs <= 0L) return true
+        val ageMs = nowElapsedMs - lastTickElapsedMs
+        return ageMs < 0L || ageMs >= thresholdMs
+    }
 
     /**
      * Returns true when a cached ACTION_BATTERY_CHANGED intent may be stale

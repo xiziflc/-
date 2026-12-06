@@ -6,6 +6,7 @@ import android.content.Intent
 import com.example.VoltPulseApp
 import com.example.data.CalibrationSettings
 import com.example.data.DiagnosticLogger
+import com.example.data.RuntimeStateStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -30,7 +31,11 @@ class PowerConnectionReceiver : BroadcastReceiver() {
                     if (settings.autoStartOnCharge) {
                         val isPlugged = action == Intent.ACTION_POWER_CONNECTED ||
                             (app?.batteryReader?.readSnapshot(settings)?.isPlugged == true)
-                        if (isPlugged && !ChargingMonitorService.isRunning.value) {
+                        val running = ChargingMonitorService.isRunning.value
+                        val lastTickAgeMs = app?.let { RuntimeStateStore.lastTickAgeMs(it) }
+                        val samplingStale = lastTickAgeMs == null ||
+                            lastTickAgeMs >= TelemetrySamplingPolicy.WORKER_STALE_SAMPLE_MS
+                        if (isPlugged && (!running || samplingStale)) {
                             DiagnosticLogger.log("RECEIVER", "Triggering service from $action")
                             ChargingMonitorService.start(
                                 context = appContext,

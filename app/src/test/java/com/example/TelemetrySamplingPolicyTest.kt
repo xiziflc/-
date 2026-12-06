@@ -19,6 +19,17 @@ class TelemetrySamplingPolicyTest {
     }
 
     @Test
+    fun `sampling loop is treated as stalled when missing, frozen, or after reboot`() {
+        val now = 10_000_000L
+        val threshold = 45_000L
+        assertTrue(TelemetrySamplingPolicy.isSamplingStalled(0L, now, threshold))
+        assertTrue(TelemetrySamplingPolicy.isSamplingStalled(now - 60_000L, now, threshold))
+        assertTrue(TelemetrySamplingPolicy.isSamplingStalled(now + 5_000L, now, threshold))
+        assertFalse(TelemetrySamplingPolicy.isSamplingStalled(now - 2_000L, now, threshold))
+        assertFalse(TelemetrySamplingPolicy.isSamplingStalled(now - 44_000L, now, threshold))
+    }
+
+    @Test
     fun `mah calculation uses current step for normal ticks and trapezoidal average across gaps`() {
         val prev = 1_000_000L
         // Normal 2s tick at 3600 mA -> 2 mAh
