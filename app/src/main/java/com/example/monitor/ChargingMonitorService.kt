@@ -14,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -75,7 +76,9 @@ class ChargingMonitorService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wakeLockAcquiredAtMs = 0L
     private var nextHeartbeatAtMs = 0L
-    private var heartbeatModeLogged = false
+    private var heartbeatModeLabel = ""
+    private var lastLoopProbeElapsedMs = 0L
+    private var lastLoopProbeCpuMs = 0L
     private var isForegroundPromoted = false
     private var isScreenInteractive = true
     private val sampleMutex = Mutex()
@@ -103,7 +106,12 @@ class ChargingMonitorService : Service() {
                     RuntimeStateStore.clearUserStopped(applicationContext)
                 }
                 Intent.ACTION_POWER_CONNECTED -> unpluggedSinceMs = null
-                Intent.ACTION_SCREEN_ON -> isScreenInteractive = true
+                Intent.ACTION_SCREEN_ON -> {
+                    isScreenInteractive = true
+                    if (activeSession != null) {
+                        scheduleHeartbeatAlarm(System.currentTimeMillis(), force = true)
+                    }
+                }
                 Intent.ACTION_SCREEN_OFF -> isScreenInteractive = false
             }
         }
@@ -190,6 +198,15 @@ class ChargingMonitorService : Service() {
             intent.getBooleanExtra(EXTRA_AUTO_STOP_ON_UNPLUG, false)
         } else {
             true
+        }
+
+        val triggerElapsedMs = intent?.getLongExtra(EXTRA_TRIGGER_ELAPSED_MS, 0L) ?: 0L
+        if (triggerElapsedMs > 0L) {
+            val latencyMs = (SystemClock.elapsedRealtime() - triggerElapsedMs).coerceAtLeast(0L)
+            DiagnosticLogger.log(
+                "RECEIVER",
+                "Service intent delivered ${latencyMs}ms after trigger (${intent?.action})"
+            )
         }
 
         if (!promoteToForegroundIfNeeded(app, now)) {
@@ -301,6 +318,54 @@ class ChargingMonitorService : Service() {
         startSamplingLoop()
     }
 
+    /**
+     * Measures how long the sampling loop was starved between two ticks.
+     *
+     * ColorOS/HyperOS power managers suspend the whole process while the screen is
+     * off, even with a foreground service and a held wake lock, so ticks silently
+     * disappear for minutes. Logging this as FREEZE (with the process CPU time that
+     * accrued) keeps the evidence in the diagnostics export instead of letting it
+     * look like an ordinary slow sample.
+     */
+    private fun logLoopGapIfNeeded(elapsedNowMs: Long, cpuNowMs: Long) {
+        val prevElapsed = lastLoopProbeElapsedMs
+        val prevCpu = lastLoopProbeCpuMs
+        lastLoopProbeElapsedMs = elapsedNowMs
+        lastLoopProbeCpuMs = cpuNowMs
+        if (prevElapsed <= 0L || elapsedNowMs <= prevElapsed) return
+
+        val gapMs = elapsedNowMs - prevElapsed
+        val cpuDeltaMs = (cpuNowMs - prevCpu).coerceAtLeast(0L)
+        when (TelemetrySamplingPolicy.classifyLoopGap(gapMs)) {
+            TelemetrySamplingPolicy.LoopGapKind.NONE -> Unit
+            TelemetrySamplingPolicy.LoopGapKind.DELAY -> DiagnosticLogger.log(
+                "LOOP_DELAY",
+                "Sampling loop delayed ${gapMs / 1000}s (cpu +${cpuDeltaMs}ms)"
+            )
+            TelemetrySamplingPolicy.LoopGapKind.SUSPENDED -> {
+                // Without an active session the service holds no wake lock, so a
+                // screen-off gap is ordinary device sleep, not an OEM kill.
+                val expectingContinuousSampling =
+                    activeSession != null || wakeLock?.isHeld == true
+                if (!expectingContinuousSampling) {
+                    DiagnosticLogger.log(
+                        "SLEEP",
+                        "Sampling loop paused ${gapMs / 1000}s while idle " +
+                            "(no active session, cpu +${cpuDeltaMs}ms)"
+                    )
+                    return
+                }
+                DiagnosticLogger.log(
+                    "FREEZE",
+                    "Process suspended ${gapMs / 1000}s by system power manager " +
+                        "(cpu +${cpuDeltaMs}ms, screenOff=${!isScreenInteractive}, " +
+                        "wlHeld=${wakeLock?.isHeld == true})"
+                )
+                RuntimeStateStore.recordFreeze(applicationContext, gapMs)
+            }
+        }
+    }
+
     private fun startSamplingLoop() {
         val app = application as VoltPulseApp
         lastLoopTickElapsedMs = SystemClock.elapsedRealtime()
@@ -310,7 +375,9 @@ class ChargingMonitorService : Service() {
 
                 while (isActive) {
                     try {
-                        lastLoopTickElapsedMs = SystemClock.elapsedRealtime()
+                        val probeElapsedMs = SystemClock.elapsedRealtime()
+                        logLoopGapIfNeeded(probeElapsedMs, Process.getElapsedCpuTime())
+                        lastLoopTickElapsedMs = probeElapsedMs
                         val now = System.currentTimeMillis()
                         val telemetry = app.batteryReader.readSnapshot(
                             currentSettings,
@@ -666,8 +733,22 @@ class ChargingMonitorService : Service() {
         val pi = buildHeartbeatPendingIntent()
         runCatching {
             val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
-            val modeLabel: String
-            if (canExact) {
+            val useAlarmClock = TelemetrySamplingPolicy.shouldUseAlarmClockHeartbeat(
+                freezeFighterEnabled = currentSettings.freezeFighterEnabled,
+                exactAlarmAllowed = canExact,
+                screenInteractive = isScreenInteractive,
+                hasActiveSession = activeSession != null
+            )
+            var modeLabel: String
+            if (useAlarmClock) {
+                modeLabel = runCatching {
+                    am.setAlarmClock(buildHeartbeatAlarmClockInfo(triggerAt), pi)
+                    "AlarmClock(anti-freeze)"
+                }.getOrElse {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    "ExactAllowWhileIdle"
+                }
+            } else if (canExact) {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
                 modeLabel = "ExactAllowWhileIdle"
             } else {
@@ -675,8 +756,8 @@ class ChargingMonitorService : Service() {
                 modeLabel = "AllowWhileIdle"
             }
             nextHeartbeatAtMs = triggerAt
-            if (!heartbeatModeLogged) {
-                heartbeatModeLogged = true
+            if (modeLabel != heartbeatModeLabel) {
+                heartbeatModeLabel = modeLabel
                 DiagnosticLogger.log(
                     "HEARTBEAT",
                     "Armed $modeLabel heartbeat (${HEARTBEAT_INTERVAL_MS / 1000}s, exact=$canExact)"
@@ -687,9 +768,21 @@ class ChargingMonitorService : Service() {
         }
     }
 
+    private fun buildHeartbeatAlarmClockInfo(triggerAt: Long): AlarmManager.AlarmClockInfo {
+        val showIntent = PendingIntent.getActivity(
+            this,
+            6,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return AlarmManager.AlarmClockInfo(triggerAt, showIntent)
+    }
+
     private fun cancelHeartbeatAlarm() {
         nextHeartbeatAtMs = 0L
-        heartbeatModeLogged = false
+        heartbeatModeLabel = ""
         val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
         runCatching { am.cancel(buildHeartbeatPendingIntent()) }
     }
@@ -731,6 +824,7 @@ class ChargingMonitorService : Service() {
         const val ACTION_STOP = "com.example.voltpulse.ACTION_STOP"
         const val ACTION_HEARTBEAT = "com.example.voltpulse.ACTION_HEARTBEAT"
         const val EXTRA_AUTO_STOP_ON_UNPLUG = "extra_auto_stop_on_unplug"
+        const val EXTRA_TRIGGER_ELAPSED_MS = "extra_trigger_elapsed_ms"
 
         private const val NOTIFICATION_ID_ONGOING = 4096
         private const val NOTIFICATION_ID_TEMP_ALERT = 4097
@@ -779,11 +873,18 @@ class ChargingMonitorService : Service() {
             }
         }
 
-        fun start(context: Context, autoStopOnUnplug: Boolean): Boolean {
+        fun start(
+            context: Context,
+            autoStopOnUnplug: Boolean,
+            triggerElapsedMs: Long = 0L
+        ): Boolean {
             ensureNotificationChannels(context)
             val intent = Intent(context, ChargingMonitorService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_AUTO_STOP_ON_UNPLUG, autoStopOnUnplug)
+                if (triggerElapsedMs > 0L) {
+                    putExtra(EXTRA_TRIGGER_ELAPSED_MS, triggerElapsedMs)
+                }
             }
             return runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

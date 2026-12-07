@@ -59,6 +59,7 @@ fun SentinelScreen(
     settings: CalibrationSettings,
     sysfsNodes: List<SysfsProbeItem>,
     onToggleAutoStart: (Boolean) -> Unit,
+    onToggleFreezeFighter: (Boolean) -> Unit,
     onToggleService: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenBatteryOptimization: () -> Unit,
@@ -453,11 +454,94 @@ fun SentinelScreen(
                 }
             }
 
+            // OEM freezer audit: proof that the process was suspended, not merely slow
+            item(key = "freeze_audit") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CyberSectionHeader(
+                        indexTag = "// 02",
+                        title = "系统冻结观测",
+                        accentColor = if (keepAliveStatus.freezeCount > 0) cyber.lucyRose else cyber.signalEmerald
+                    )
+
+                    CyberPanel(
+                        modifier = Modifier.fillMaxWidth(),
+                        accentColor = if (keepAliveStatus.freezeCount > 0) cyber.lucyRose else cyber.signalEmerald
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CyberBadge(
+                                    text = "冻结 ${keepAliveStatus.freezeCount} 次",
+                                    color = if (keepAliveStatus.freezeCount > 0) cyber.lucyRose else cyber.signalEmerald
+                                )
+                                CyberBadge(
+                                    text = "累计 ${formatFreezeDuration(keepAliveStatus.frozenTotalMs)}",
+                                    color = if (keepAliveStatus.frozenTotalMs > 0) cyber.acidYellow else cyber.signalEmerald
+                                )
+                                if (keepAliveStatus.lastFreezeDurationMs > 0) {
+                                    CyberBadge(
+                                        text = "最近 ${formatFreezeDuration(keepAliveStatus.lastFreezeDurationMs)}",
+                                        color = cyber.lucyLavender
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "ColorOS / HyperOS 在息屏后会冻结整个应用进程，前台服务、通知与 WakeLock 都无法阻止。" +
+                                    "冻结期间采样完全停止，解冻后会在诊断日志中记为 FREEZE。" +
+                                    "彻底解决需要在「应用信息 → 耗电管理」中开启「允许完全后台行为」与「允许自启动」。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "息屏抗冻结心跳",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Text(
+                                        text = "息屏充电时改用系统闹钟级心跳（状态栏会显示闹钟图标），让系统必须唤醒本进程。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Switch(
+                                    checked = settings.freezeFighterEnabled,
+                                    onCheckedChange = onToggleFreezeFighter,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                        checkedTrackColor = cyber.signalEmerald
+                                    ),
+                                    modifier = Modifier.testTag("sentinel_freeze_fighter_switch")
+                                )
+                            }
+                            CyberOutlinedButton(
+                                text = "打开应用信息（耗电管理入口）",
+                                onClick = onOpenOemAutoStart,
+                                accentColor = cyber.lucyRose,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("sentinel_freeze_settings_button")
+                            )
+                        }
+                    }
+                }
+            }
+
             // OEM Specific ROM Keep-Alive Guide
             item(key = "rom_guide") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CyberSectionHeader(
-                        indexTag = "// 02",
+                        indexTag = "// 03",
                         title = keepAliveStatus.romGuideTitle,
                         accentColor = cyber.acidYellow
                     )
@@ -506,7 +590,7 @@ fun SentinelScreen(
             item(key = "sysfs_probe") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CyberSectionHeader(
-                        indexTag = "// 03",
+                        indexTag = "// 04",
                         title = "OPPO / 小米 / 坚果 内核协议节点探测",
                         accentColor = cyber.lucyRose,
                         trailing = {
@@ -597,6 +681,17 @@ fun SentinelScreen(
             item { Spacer(modifier = Modifier.height(12.dp)) }
         }
     }
+}
+
+private fun formatFreezeDuration(durationMs: Long): String {
+    if (durationMs <= 0L) return "0s"
+    val totalSeconds = durationMs / 1000
+    if (totalSeconds < 60) return "${totalSeconds}s"
+    val minutes = totalSeconds / 60
+    if (minutes < 60) return "${minutes}m"
+    val hours = minutes / 60
+    val restMinutes = minutes % 60
+    return if (restMinutes == 0L) "${hours}h" else "${hours}h${restMinutes}m"
 }
 
 @Composable

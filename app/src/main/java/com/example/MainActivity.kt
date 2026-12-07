@@ -441,6 +441,7 @@ private fun SentinelTabHost(
         settings = settings,
         sysfsNodes = sysfsNodes,
         onToggleAutoStart = viewModel::setAutoStartOnCharge,
+        onToggleFreezeFighter = viewModel::setFreezeFighterEnabled,
         onToggleService = viewModel::toggleMonitorService,
         onRequestNotificationPermission = onRequestNotifications,
         onOpenBatteryOptimization = { KeepAliveHelper.openBatteryOptimizationSettings(context) },

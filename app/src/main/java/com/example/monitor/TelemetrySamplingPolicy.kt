@@ -17,6 +17,44 @@ object TelemetrySamplingPolicy {
     const val NORMAL_INTEGRATION_STEP_MS = 30_000L
     const val MAX_COMPENSATED_GAP_MS = 4 * 60 * 60 * 1000L
     const val HEARTBEAT_RESCHEDULE_LEAD_MS = 2_000L
+    const val LOOP_DELAY_WARN_MS = 45_000L
+    const val LOOP_SUSPEND_WARN_MS = 90_000L
+
+    /** How badly the sampling loop was starved between two consecutive ticks. */
+    enum class LoopGapKind {
+        NONE,
+        DELAY,
+        SUSPENDED
+    }
+
+    /**
+     * Classifies a gap between two sampling ticks.
+     *
+     * The loop ticks every couple of seconds, so anything above [LOOP_DELAY_WARN_MS]
+     * means the coroutine did not get scheduled at all. On ColorOS/HyperOS a gap of
+     * [LOOP_SUSPEND_WARN_MS] or more is the OEM freezer suspending the whole process
+     * (screen-off StrictMode freeze), not ordinary work throttling.
+     */
+    fun classifyLoopGap(gapMs: Long): LoopGapKind = when {
+        gapMs < LOOP_DELAY_WARN_MS -> LoopGapKind.NONE
+        gapMs >= LOOP_SUSPEND_WARN_MS -> LoopGapKind.SUSPENDED
+        else -> LoopGapKind.DELAY
+    }
+
+    /**
+     * OEM freezers ignore exact-allow-while-idle alarms for suspended processes.
+     * While the screen is off and a charging session is being recorded, escalate
+     * to a user-visible alarm-clock alarm, which the system must deliver.
+     */
+    fun shouldUseAlarmClockHeartbeat(
+        freezeFighterEnabled: Boolean,
+        exactAlarmAllowed: Boolean,
+        screenInteractive: Boolean,
+        hasActiveSession: Boolean
+    ): Boolean = freezeFighterEnabled &&
+        exactAlarmAllowed &&
+        !screenInteractive &&
+        hasActiveSession
 
     /**
      * True when the sampling loop has not produced a tick recently enough.

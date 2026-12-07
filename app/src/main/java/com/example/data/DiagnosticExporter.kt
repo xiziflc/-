@@ -115,6 +115,11 @@ object DiagnosticExporter {
         appendLine("- 精确闹钟心跳权限: ${keepAliveStatus.exactAlarmAllowed}")
         appendLine("- WorkManager 哨兵: ${keepAliveStatus.sentinelWorkArmed}")
         appendLine("- 前台服务运行中: ${keepAliveStatus.foregroundServiceActive}")
+        appendLine(
+            "- 系统冻结次数: ${keepAliveStatus.freezeCount} | 累计冻结: " +
+                "${keepAliveStatus.frozenTotalMs / 1000}s | 最近一次: " +
+                "${keepAliveStatus.lastFreezeDurationMs / 1000}s"
+        )
         appendLine("- Shizuku 安装: ${shizukuStatus.isInstalled} | 服务运行: ${shizukuStatus.isBinderAlive} | 已授权: ${shizukuStatus.isPermissionGranted}")
         appendLine("- Shizuku 加固详情: Doze白名单=${shizukuStatus.dozeWhitelisted}, 后台运行=${shizukuStatus.runInBackgroundAllowed}, 活跃桶=${shizukuStatus.standbyBucket}")
         appendLine()

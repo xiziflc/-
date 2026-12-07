@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.example.data.RuntimeStateStore
 
 data class KeepAliveStatus(
     val notificationsEnabled: Boolean = false,
@@ -20,6 +21,9 @@ data class KeepAliveStatus(
     val exactAlarmAllowed: Boolean = false,
     val sentinelWorkArmed: Boolean = false,
     val foregroundServiceActive: Boolean = false,
+    val freezeCount: Int = 0,
+    val frozenTotalMs: Long = 0L,
+    val lastFreezeDurationMs: Long = 0L,
     val appVersionLabel: String = "",
     val manufacturerName: String = Build.MANUFACTURER.orEmpty(),
     val deviceModel: String = Build.MODEL.orEmpty(),
@@ -108,6 +112,7 @@ object KeepAliveHelper {
     ): KeepAliveStatus {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val ignoringOpt = pm.isIgnoringBatteryOptimizations(context.packageName)
+        val freezeStats = RuntimeStateStore.freezeStats(context)
 
         val notifPermissionGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -152,6 +157,9 @@ object KeepAliveHelper {
             exactAlarmAllowed = exactAlarmAllowed,
             sentinelWorkArmed = sentinelArmed,
             foregroundServiceActive = serviceRunning,
+            freezeCount = freezeStats.count,
+            frozenTotalMs = freezeStats.totalMs,
+            lastFreezeDurationMs = freezeStats.lastFreezeDurationMs,
             appVersionLabel = versionLabel
         )
     }

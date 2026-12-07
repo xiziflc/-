@@ -326,6 +326,13 @@ class VoltPulseViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setFreezeFighterEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setFreezeFighterEnabled(enabled)
+            refreshKeepAliveStatus()
+        }
+    }
+
     fun setEnableAlerts(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setEnableAlerts(enabled) }
     }

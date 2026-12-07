@@ -179,4 +179,72 @@ class TelemetrySamplingPolicyTest {
         assertFalse(ShizukuHelper.isAppOpAllowed("RUN_IN_BACKGROUND: ignore"))
         assertFalse(ShizukuHelper.isAppOpAllowed(""))
     }
+
+    @Test
+    fun `loop gap classifier separates normal ticks from OEM freeze`() {
+        assertEquals(
+            TelemetrySamplingPolicy.LoopGapKind.NONE,
+            TelemetrySamplingPolicy.classifyLoopGap(2_000L)
+        )
+        assertEquals(
+            TelemetrySamplingPolicy.LoopGapKind.DELAY,
+            TelemetrySamplingPolicy.classifyLoopGap(45_000L)
+        )
+        assertEquals(
+            TelemetrySamplingPolicy.LoopGapKind.DELAY,
+            TelemetrySamplingPolicy.classifyLoopGap(89_000L)
+        )
+        assertEquals(
+            TelemetrySamplingPolicy.LoopGapKind.SUSPENDED,
+            TelemetrySamplingPolicy.classifyLoopGap(90_000L)
+        )
+        assertEquals(
+            TelemetrySamplingPolicy.LoopGapKind.SUSPENDED,
+            TelemetrySamplingPolicy.classifyLoopGap(300_000L)
+        )
+    }
+
+    @Test
+    fun `alarm clock heartbeat only escalates for screen-off active sessions`() {
+        assertTrue(
+            TelemetrySamplingPolicy.shouldUseAlarmClockHeartbeat(
+                freezeFighterEnabled = true,
+                exactAlarmAllowed = true,
+                screenInteractive = false,
+                hasActiveSession = true
+            )
+        )
+        assertFalse(
+            TelemetrySamplingPolicy.shouldUseAlarmClockHeartbeat(
+                freezeFighterEnabled = true,
+                exactAlarmAllowed = true,
+                screenInteractive = true,
+                hasActiveSession = true
+            )
+        )
+        assertFalse(
+            TelemetrySamplingPolicy.shouldUseAlarmClockHeartbeat(
+                freezeFighterEnabled = true,
+                exactAlarmAllowed = true,
+                screenInteractive = false,
+                hasActiveSession = false
+            )
+        )
+        assertFalse(
+            TelemetrySamplingPolicy.shouldUseAlarmClockHeartbeat(
+                freezeFighterEnabled = false,
+                exactAlarmAllowed = true,
+                screenInteractive = false,
+                hasActiveSession = true
+            )
+        )
+        assertFalse(
+            TelemetrySamplingPolicy.shouldUseAlarmClockHeartbeat(
+                freezeFighterEnabled = true,
+                exactAlarmAllowed = false,
+                screenInteractive = false,
+                hasActiveSession = true
+            )
+        )
+    }
 }

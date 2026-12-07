@@ -27,6 +27,7 @@ data class CalibrationSettings(
     val currentUnitMode: CurrentUnitMode = CurrentUnitMode.AUTO,
     val ratedCapacityMah: Int = 5000,
     val autoStartOnCharge: Boolean = true,
+    val freezeFighterEnabled: Boolean = true,
     val enableAlerts: Boolean = true,
     val tempAlertThresholdC: Float = 42.0f,
     val targetChargeAlertPct: Int = 90
@@ -46,6 +47,7 @@ class SettingsRepository(private val context: Context) {
         val CURRENT_UNIT_MODE = stringPreferencesKey("current_unit_mode")
         val RATED_CAPACITY_MAH = intPreferencesKey("rated_capacity_mah")
         val AUTO_START_ON_CHARGE = booleanPreferencesKey("auto_start_on_charge")
+        val FREEZE_FIGHTER_ENABLED = booleanPreferencesKey("freeze_fighter_enabled")
         val ENABLE_ALERTS = booleanPreferencesKey("enable_alerts")
         val TEMP_ALERT_THRESHOLD = floatPreferencesKey("temp_alert_threshold")
         val TARGET_CHARGE_ALERT_PCT = intPreferencesKey("target_charge_alert_pct")
@@ -69,6 +71,7 @@ class SettingsRepository(private val context: Context) {
             currentUnitMode = unitMode,
             ratedCapacityMah = prefs[Keys.RATED_CAPACITY_MAH] ?: resolvedAuto.defaultCapacityMah,
             autoStartOnCharge = prefs[Keys.AUTO_START_ON_CHARGE] ?: true,
+            freezeFighterEnabled = prefs[Keys.FREEZE_FIGHTER_ENABLED] ?: true,
             enableAlerts = prefs[Keys.ENABLE_ALERTS] ?: true,
             tempAlertThresholdC = prefs[Keys.TEMP_ALERT_THRESHOLD] ?: 42.0f,
             targetChargeAlertPct = prefs[Keys.TARGET_CHARGE_ALERT_PCT] ?: 90
@@ -115,6 +118,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAutoStartOnCharge(enabled: Boolean) {
         context.voltPulseDataStore.edit { it[Keys.AUTO_START_ON_CHARGE] = enabled }
+    }
+
+    /**
+     * Uses AlarmManager alarm-clock heartbeats while the screen is off so OEM
+     * freezers (ColorOS Hans, HyperOS) cannot suspend the process between ticks.
+     */
+    suspend fun setFreezeFighterEnabled(enabled: Boolean) {
+        context.voltPulseDataStore.edit { it[Keys.FREEZE_FIGHTER_ENABLED] = enabled }
     }
 
     suspend fun setEnableAlerts(enabled: Boolean) {

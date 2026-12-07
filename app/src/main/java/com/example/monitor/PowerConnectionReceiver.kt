@@ -3,6 +3,7 @@ package com.example.monitor
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import com.example.VoltPulseApp
 import com.example.data.CalibrationSettings
 import com.example.data.DiagnosticLogger
@@ -22,6 +23,7 @@ class PowerConnectionReceiver : BroadcastReceiver() {
             action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED
         ) {
+            val receivedAtElapsedMs = SystemClock.elapsedRealtime()
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
@@ -36,11 +38,17 @@ class PowerConnectionReceiver : BroadcastReceiver() {
                         val lastTickAgeMs = app?.let { RuntimeStateStore.lastTickAgeMs(it) }
                         val samplingStale = lastTickAgeMs == null ||
                             lastTickAgeMs >= TelemetrySamplingPolicy.WORKER_STALE_SAMPLE_MS
+                        DiagnosticLogger.log(
+                            "RECEIVER",
+                            "onReceive $action (running=$running, " +
+                                "lastTickAge=${lastTickAgeMs?.let { "${it / 1000}s" } ?: "never"})"
+                        )
                         if (isPlugged && (!running || samplingStale)) {
                             DiagnosticLogger.log("RECEIVER", "Triggering service from $action")
                             ChargingMonitorService.start(
                                 context = appContext,
-                                autoStopOnUnplug = true
+                                autoStopOnUnplug = true,
+                                triggerElapsedMs = receivedAtElapsedMs
                             )
                         }
                         ChargingWorkScheduler.scheduleChargingSentinel(appContext)
